@@ -39,11 +39,13 @@ let browser;
 before(async () => {
 	if (!skip) {
 		const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
-		[server, browser] = await Promise.all([serve(port, built), chromium.launch({
+		// One after the other: when one fails, `after` closes what is open.
+		server = await serve(port, built);
+		browser = await chromium.launch({
 			executablePath: process.env.CHROMIUM,
 			// On in builds for testing, but not in the browsers people have.
 			args: ['--disable-features=BlockingFocusWithoutUserActivation'],
-		})]);
+		});
 	}
 });
 after(async () => {
@@ -54,7 +56,7 @@ after(async () => {
 const concurrently = { skip, concurrency: true };
 
 /** A page with a tour open in it. `more` goes to `mount`. */
-async function open(t, name, tour, { width = 1440, height = 900, more, setup, greedy, ...options } = {}) {
+async function open(t, name, tour, { width = 1440, height = 900, more, setup, greedy, query = '', ...options } = {}) {
 	const page = await browser.newPage({ viewport: { width, height }, ...options });
 	page.setDefaultTimeout(5000);
 	const errors = [];
@@ -70,9 +72,9 @@ async function open(t, name, tour, { width = 1440, height = 900, more, setup, gr
 		}
 		await r.fulfill({ contentType: 'text/html', body: greedy ? GREEDY : '<p>An example</p>' }).catch(() => { });
 	});
-	await page.goto(`http://127.0.0.1:${port}/?test`);
+	await page.goto(`http://127.0.0.1:${port}/?test${query}`);
 	await setup?.(page);
-	await page.evaluate(([n, text, m]) => window.openTour(n, text, m), [name, tour, more]);
+	await page.evaluate(([n, text, m]) => window.openTour(n, text, m), [name, tour, { reading: false, ...more }]);
 	return page;
 }
 
@@ -503,6 +505,123 @@ for (const appearance of ['light', 'dark']) {
 }
 
 // Alone, after the others: a loaded machine would be measured instead.
+// ---- reading. The numbers are smaller than the real ones, so that a test takes seconds.
+
+const QUICK = { line: 10, removed: 10, word: 5, aside: 100, floor: 300, ceiling: 600 };
+const hunk = (file, count, marks) => ['<details open>', `<summary><code>${file}</code> \u00b7 x</summary>`, '', `<!-- changetour:hunk file=${file}${marks ? ` highlights=${marks}` : ''} -->`, '', '```diff', `@@ -0,0 +1,${count} @@`, ...Array.from({ length: count }, (_, i) => `+let ${file.replace(/\W/g, '_')}_${i + 1} = ${i};`), '```', '', '</details>', ''];
+/** Two short hunks, a long one, a paragraph without code, and one hunk far below. */
+const SMALL = ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('a.ml', 3), ...hunk('b.ml', 4), '## Two', '', 'Second.', '', ...hunk('long.ml', 55), '## Three', '', 'Only words here, and a few more of them.', '', '## Four', '', 'Last.', '', ...hunk('z.ml', 2)].join('\n');
+const checked = page => page.evaluate(() => [...document.querySelectorAll('.ctr-change')].filter(c => c.querySelector('input').checked).map(c => c.querySelector('.ctr-name').textContent));
+const remembered = page => page.waitForTimeout(450).then(() => page.evaluate(() => window.hostLog.filter(([what]) => what === 'remember').pop()?.[1]));
+
+test('what stood in view long enough is checked off, and nothing moves', concurrently, async t => {
+	const page = await open(t, 'reading', SMALL, { more: { reading: QUICK } });
+	await keys(page, 'J');
+	const where = () => page.evaluate(() => [document.querySelector('.ctr-scroll').scrollTop, ...[...document.querySelectorAll('.ctr-change')].map(c => c.getBoundingClientRect().top)]);
+	const before = await where();
+	assert.deepStrictEqual(await checked(page), []);
+	await page.waitForTimeout(1600);
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+	assert.deepStrictEqual(await where(), before);
+	assert.strictEqual(await page.locator('.ctr-head input').first().isChecked(), true, 'the section, too');
+	assert.strictEqual(await progress(page), '2 of 4 changes viewed');
+	// The long one was in view to its half; the rest is read further down.
+	const read = page.locator('.ctr-change', { hasText: 'long.ml' }).locator('.ctr-read');
+	const n = Number(/^(\d+) of 55 lines$/.exec(await read.textContent())?.[1]);
+	assert.ok(n > 5 && n < 55, await read.textContent());
+	await page.mouse.move(1000, 500);
+	for (let i = 0; i < 2; i++) {
+		await page.mouse.wheel(0, 450);
+		await page.waitForTimeout(1300);
+	}
+	assert.ok((await checked(page)).includes('long.ml'));
+	assert.strictEqual(await read.textContent(), '');
+	const memory = await remembered(page);
+	assert.ok(memory.viewed.length >= 3 && memory.viewed.every(m => memory.by[m] === 'reading'));
+	// A paragraph without code is read as well: its section is complete.
+	assert.ok(memory.viewed.some(m => !m.includes('.ml|')));
+	assert.strictEqual(await page.locator('.ctr-head input').nth(2).isChecked(), true);
+});
+
+test('what flew past is not checked off', concurrently, async t => {
+	const page = await open(t, 'flying', make({ hunks: 120 }), { more: { reading: { ...QUICK, floor: 700 } } });
+	await page.mouse.move(1000, 500);
+	const start = Date.now();
+	for (let i = 0; Date.now() - start < 2500; i++) {
+		// Down and up again and again: many short visits are not a long one.
+		await page.mouse.wheel(0, i % 20 < 10 ? 1400 : -1400);
+		await page.waitForTimeout(30);
+	}
+	assert.strictEqual(await progress(page), '0 of 120 changes viewed');
+});
+
+test('a hunk with folded lines stays open and says how much was seen', concurrently, async t => {
+	const page = await open(t, 'folded', ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('big.ml', 96, 'new:40-55')].join('\n'), { more: { reading: QUICK } });
+	await keys(page, 'J');
+	await page.waitForTimeout(1600);
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines');
+	assert.deepStrictEqual(await checked(page), []);
+	assert.deepStrictEqual(Object.values((await remembered(page)).read), ['37-58']);
+	await keys(page, 'e');
+	for (let i = 0; i < 3; i++) {
+		await page.waitForTimeout(1300);
+		await page.mouse.move(1000, 500);
+		await page.mouse.wheel(0, 600);
+	}
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), ['big.ml']);
+});
+
+test('time counts only while somebody is there to read', concurrently, async t => {
+	const page = await open(t, 'away', SMALL, {
+		more: { reading: { ...QUICK, idle: 2500 } },
+		setup: p => p.evaluate(() => {
+			window.away = { hidden: true };
+			Object.defineProperty(document, 'visibilityState', { get: () => window.away.hidden ? 'hidden' : 'visible' });
+			document.hasFocus = () => !window.away.blurred;
+			window.go = away => { window.away = away; document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event(away.blurred ? 'blur' : 'focus')); };
+		}),
+	});
+	await keys(page, 'J');
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), [], 'hidden');
+	await page.evaluate(() => window.go({ blurred: true }));
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), [], 'behind another window');
+	await keys(page, '?');
+	await page.evaluate(() => window.go({}));
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), [], 'behind a dialog');
+	await page.waitForTimeout(1500);
+	await page.evaluate(() => document.querySelector('dialog').close());
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), [], 'nobody there');
+	await page.mouse.move(900, 400);
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+});
+
+test('one key takes the latest automatic marks back; what was cleared stays clear', concurrently, async t => {
+	const page = await open(t, 'undo', SMALL, { more: { reading: QUICK } });
+	await keys(page, 'J');
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+	await keys(page, 'z');
+	assert.deepStrictEqual(await checked(page), []);
+	assert.match(await page.locator('.ctr-strip').textContent(), /2 marks set by reading taken back/);
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), [], 'not again');
+	await page.locator('.ctr-change input').first().click();
+	const memory = await remembered(page);
+	assert.deepStrictEqual([Object.values(memory.by).filter(b => b === 'hand').length, memory.cleared.length], [1, 1]);
+	// Cleared by hand, and cleared after opening the page again.
+	await page.locator('.ctr-change input').first().click();
+	await page.waitForTimeout(500);
+	await page.evaluate(([text, reading]) => window.openTour('undo', text, { reading }), [SMALL, QUICK]);
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), []);
+});
+
 test('600 hunks open in under a second and scroll without stutter', { skip }, async t => {
 	const page = await open(t, 'synthetic', make());
 	const opened = await page.evaluate(() => window.openedIn);

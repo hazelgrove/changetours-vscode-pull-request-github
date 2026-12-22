@@ -29,6 +29,29 @@ export interface ReviewHost {
 	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
 }
 
+/** `hand`: a click or a key. `reading`: it was in view long enough. */
+export type MarkedBy = 'reading' | 'hand';
+
+/** When something counts as read. In milliseconds, but for `fast`. The defaults and their reasons are in `reading.ts`. */
+export interface ReadingRules {
+	/** For a new line of code, */
+	line: number;
+	/** a removed one, */
+	removed: number;
+	/** a word of text where there is no code, */
+	word: number;
+	/** an example, plot or table there. */
+	aside: number;
+	/** A screen needs at least this long, */
+	floor: number;
+	/** and never longer than this. */
+	ceiling: number;
+	/** After so long without a key, pointer or scroll nobody is reading. */
+	idle: number;
+	/** Faster than so many pixels a second is flying past. */
+	fast: number;
+}
+
 export type Side = 'old' | 'new';
 
 export interface LineTarget {
@@ -114,6 +137,12 @@ export interface ExampleView {
 /** What the reviewer has done so far. Opaque to the host. */
 export interface ReviewMemory {
 	viewed: string[];
+	/** How each was marked. Marks from before this was kept have no entry. */
+	by?: Record<string, MarkedBy>;
+	/** Cleared by hand; reading does not mark these again. */
+	cleared?: string[];
+	/** The parts read of what is not marked yet. */
+	read?: Record<string, string>;
 	position?: SavedPosition;
 	layout?: Layout;
 	/** False when the reviewer turned single-letter keys off. */
@@ -156,10 +185,12 @@ export interface ReviewData {
 	unavailable?: { comments?: string; files?: string };
 	/** Default: what the browser says. */
 	appearance?: Appearance;
+	/** Numbers to use instead of the usual ones, or `false`: only the reader marks. Only for `mount`. */
+	reading?: Partial<ReadingRules> | false;
 }
 
 export interface MountedReview {
 	/** Replace the given parts of the data; the reviewer keeps their place. */
-	update(changes: Partial<Omit<ReviewData, 'memory'>>): void;
+	update(changes: Partial<Omit<ReviewData, 'memory' | 'reading'>>): void;
 	unmount(): void;
 }

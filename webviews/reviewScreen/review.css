@@ -191,14 +191,16 @@
 
 /* ---- a change ---- */
 .ctr-change { position: relative; }
-.ctr-change-head { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 36px; padding: 2px 0; background: var(--ctr-bg); font-size: 13px; line-height: 1.4; }
+.ctr-change-head { position: sticky; top: 0; z-index: 2; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 10px; min-height: 36px; background: var(--ctr-bg); font-size: 13px; line-height: 18px; }
 .ctr-check { display: grid; place-content: center; min-width: 24px; min-height: 24px; margin-left: -4px; cursor: pointer; }
 .ctr-change-name { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; min-width: 0; }
 .ctr-path { display: flex; min-width: 0; max-width: 100%; font-family: var(--ctr-mono); font-size: 12.5px; }
 .ctr-dir { color: var(--ctr-dim); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
 .ctr-name { flex: none; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ctr-count { display: inline-flex; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
-.ctr-line { white-space: nowrap; }
+.ctr-line, .ctr-read { white-space: nowrap; }
+.ctr-read { font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
+.ctr-read:empty { display: none; }
 .ctr-from { font-size: 12px; overflow-wrap: anywhere; }
 .ctr-stale { color: var(--ctr-warn); font-size: 12px; }
 .ctr-tools { display: flex; opacity: 0; }
@@ -328,6 +330,10 @@
 .ctr-outside .ctr-note { margin: 0 0 16px; }
 .ctr-outline .ctr-notes { margin-left: auto; align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; color: var(--ctr-warn); font-size: 12px; }
 .ctr-notes .ctr-icon { width: 12px; height: 12px; }
+
+/* ---- what was just done ---- */
+.ctr-strip { position: absolute; z-index: 6; inset: auto 12px 16px; margin: 0 auto; width: fit-content; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 8px 7px 16px; font-size: 13.5px; line-height: 28px; background: var(--ctr-bg); border: 1px solid var(--ctr-line); border-radius: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / .16); }
+.ctr-strip-text { padding-right: 8px; }
 
 /* ---- all changes ---- */
 .ctr[data-view='files'] .ctr-page { padding-top: 12px; max-width: 1240px; }

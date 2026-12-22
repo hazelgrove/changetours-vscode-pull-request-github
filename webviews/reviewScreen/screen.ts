@@ -7,16 +7,19 @@ import { type ChangeContext, ChangeView, codeBlock, Drawer, LINE } from './chang
 import { type Draft, threadElement, writer } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
 import { captionOf, type Example, liveExample, parseInfo } from './example';
-import type { Appearance, Layout, MountedReview, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
+import { Strip } from './strip';
+import type { Appearance, Layout, MarkedBy, MountedReview, ReadingRules, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
 	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isTests, isViewed, leadOf, markSet, type Passage,
-	type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, savePlace, type Section,
+	type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, rowsFor, savePlace, type Section,
 } from './model';
 import { noteElement } from './notes';
 import { plotData, type PlotFigure, plotFigure } from './plot';
+import { partsOf, READING, Reading, type Thing } from './reading';
 import { searchDialog } from './search';
+import { type Target, Watcher } from './watch';
 
 /** Where the eye reads: this far below the top of the screen. */
 const TOP = 20;
@@ -50,6 +53,15 @@ export class Screen implements MountedReview {
 	private data: ReviewData;
 	private review: Review;
 	private viewed: Set<string>;
+	private readonly by: Map<string, MarkedBy>;
+	/** Cleared by hand, which reading respects. */
+	private readonly cleared: Set<string>;
+	/** What reading marked, one entry for each time. */
+	private readonly automatic: string[][] = [];
+	private readonly rules: ReadingRules;
+	private readonly reading?: Reading;
+	private readonly watcher?: Watcher;
+	private readonly strip = new Strip();
 	private layout: Layout;
 	private keysOn: boolean;
 	private view: View = 'tour';
@@ -64,6 +76,7 @@ export class Screen implements MountedReview {
 	private views = new Map<Change, ChangeView>();
 	private examples: Example[] = [];
 	private plots: PlotFigure[] = [];
+	private asides: { el: HTMLElement; passage: Passage; index: number }[] = [];
 	private marks: (() => void)[] = [];
 	private readonly opened = new Map<string, Set<number>>();
 	private readonly toggled = new Map<string, boolean>();
@@ -89,7 +102,15 @@ export class Screen implements MountedReview {
 		this.data = { ...initial };
 		this.review = buildReview(this.data);
 		this.notes = placeNotes(this.review, this.data.notes ?? []);
-		this.viewed = markSet(initial.memory?.viewed ?? [], this.review);
+		const { memory } = initial;
+		this.viewed = markSet(memory?.viewed ?? [], this.review);
+		this.by = new Map(Object.entries(memory?.by ?? {}));
+		this.cleared = new Set(memory?.cleared);
+		this.rules = { ...READING, ...(initial.reading || {}) };
+		if (initial.reading !== false) {
+			this.reading = new Reading(this.rules);
+			this.reading.restore(memory?.read ?? {});
+		}
 		this.layout = initial.memory?.layout ?? 'auto';
 		this.keysOn = initial.memory?.keys ?? true;
 		this.links = { follow: href => this.follow(href) };
@@ -110,7 +131,7 @@ export class Screen implements MountedReview {
 			h('div', { class: 'ctr-progress-line', 'aria-hidden': 'true' }, this.progressLine),
 		);
 		this.scroller.append(this.page);
-		this.root = h('div', { class: 'ctr' }, this.bar, h('div', { class: 'ctr-body' }, this.outline, this.scroller), this.status);
+		this.root = h('div', { class: 'ctr' }, this.bar, h('div', { class: 'ctr-body' }, this.outline, this.scroller), this.strip.element, this.status);
 		this.applyAppearance();
 		container.append(this.root);
 
@@ -132,7 +153,15 @@ export class Screen implements MountedReview {
 			replied: () => this.setThreads([...this.data.threads ?? []]),
 			setViewed: (changes, on) => this.setViewed(changes.flatMap(c => c.marks), on),
 			openFile: (c, row) => this.openFile(c, row),
+			folded: () => this.watcher?.look(),
+			readOf: c => this.reading && { read: this.reading.count(c.marks.join()), of: c.added + c.removed },
 		};
+		if (this.reading) {
+			this.watcher = new Watcher(this.scroller, this.rules, this.reading, {
+				covered: () => !!this.dialog?.open || this.root.classList.contains('show-outline'),
+				read: things => this.readMore(things),
+			});
+		}
 
 		this.single = this.isSingle();
 		this.applyLayout();
@@ -154,7 +183,8 @@ export class Screen implements MountedReview {
 		this.scroller.addEventListener('pointerdown', this.onPointerDown);
 		this.scroller.addEventListener('click', this.onClick);
 		document.addEventListener('keydown', this.onKey);
-		window.addEventListener('pagehide', this.flush);
+		window.addEventListener('pagehide', this.onLeave);
+		document.addEventListener('visibilitychange', this.onLeave);
 		this.dark.addEventListener('change', this.onDark);
 		this.resize = new ResizeObserver(() => this.onResize());
 		this.resize.observe(this.root);
@@ -162,7 +192,7 @@ export class Screen implements MountedReview {
 
 	// ------------------------------------------------------------ interface
 
-	update(changes: Partial<Omit<ReviewData, 'memory'>>): void {
+	update(changes: Partial<Omit<ReviewData, 'memory' | 'reading'>>): void {
 		const keys = Object.keys(changes) as (keyof typeof changes)[];
 		const rebuild = keys.some(k => (k === 'tour' || k === 'pullRequest') && changes[k] !== this.data[k]);
 		const redraw = rebuild || keys.some(k => (k === 'unavailable' || k === 'tourFile') && JSON.stringify(changes[k]) !== JSON.stringify(this.data[k]));
@@ -212,11 +242,14 @@ export class Screen implements MountedReview {
 	}
 
 	unmount(): void {
+		this.strip.close();
+		this.watcher?.stop();
 		this.flush();
 		cancelAnimationFrame(this.frame);
 		document.removeEventListener('keydown', this.onKey);
 		document.removeEventListener('keydown', this.onReader, true);
-		window.removeEventListener('pagehide', this.flush);
+		window.removeEventListener('pagehide', this.onLeave);
+		document.removeEventListener('visibilitychange', this.onLeave);
 		this.dark.removeEventListener('change', this.onDark);
 		this.resize.disconnect();
 		this.stopAsides();
@@ -298,6 +331,7 @@ export class Screen implements MountedReview {
 		this.plots.forEach(p => p.unmount());
 		this.examples = [];
 		this.plots = [];
+		this.asides = [];
 	}
 
 	private draw(): void {
@@ -320,6 +354,7 @@ export class Screen implements MountedReview {
 		}
 		this.fitText();
 		this.refreshMarks();
+		this.watcher?.watch(this.targets());
 	}
 
 	private drawTour(): void {
@@ -462,7 +497,11 @@ export class Screen implements MountedReview {
 			text.classList.add('is-silent');
 			text.prepend(h('p', { class: 'ctr-dim' }, 'No text for ' + (p.changes.length === 1 ? 'this change.' : `these ${p.changes.length} changes.`)));
 		}
-		const side: Node[] = p.asides.map(a => this.aside(a.block));
+		const side: Node[] = p.asides.map((a, index) => {
+			const el = this.aside(a.block);
+			this.asides.push({ el, passage: p, index });
+			return el;
+		});
 		let file = '';
 		for (const c of p.changes) {
 			const view = new ChangeView(c, this.ctx, { name: c.hunk.file !== file ? 'first' : 'again', folded: c.hunk.defaultCollapsed });
@@ -1058,6 +1097,10 @@ export class Screen implements MountedReview {
 		go();
 	}
 
+	private nameOf(c: Change): string {
+		return `${c.hunk.file}:${c.hunk.startLine}`;
+	}
+
 	private back(): void {
 		const last = this.history.pop();
 		if (!last) {
@@ -1264,10 +1307,117 @@ export class Screen implements MountedReview {
 		this.progressLine.style.width = `${of === 0 ? 0 : done / of * 100}%`;
 	}
 
-	private setViewed(marks: string[], on: boolean): void {
-		marks.forEach(m => on ? this.viewed.add(m) : this.viewed.delete(m));
+	private setViewed(marks: string[], on: boolean, by: MarkedBy | 'undo' = 'hand'): void {
+		const changed = [...new Set(marks)].filter(m => this.viewed.has(m) !== on);
+		for (const m of changed) {
+			if (on) {
+				this.viewed.add(m);
+				this.by.set(m, by as MarkedBy);
+				this.cleared.delete(m);
+			} else {
+				this.viewed.delete(m);
+				this.by.delete(m);
+				this.cleared.add(m);
+			}
+		}
 		this.refreshMarks();
 		this.save();
+	}
+
+	// ------------------------------------------------------------ reading
+
+	/** Everything whose time in view counts, as it is drawn now. */
+	private targets(): Target[] {
+		const { rules } = this;
+		const once = <T>(make: () => T) => {
+			let made: T | undefined;
+			return () => made ??= make();
+		};
+		const open = (marks: string[]) => marks.some(m => !this.viewed.has(m) && !this.cleared.has(m));
+		const out: Target[] = [];
+		for (const [c, view] of this.views) {
+			const parts = once(() => partsOf(rowsFor(c.hunk), rules));
+			out.push({
+				el: view.element, name: this.nameOf(c), kind: 'hunk',
+				look: (top, bottom) => view.rowsBetween(top, bottom),
+				thing: once(() => ({ key: c.marks.join(), costs: parts().costs })),
+				parts: ranges => {
+					const { partAt } = parts();
+					return [...new Set(ranges.flatMap(([a, b]) => [...partAt.slice(a, b)]))].filter(i => i !== -1);
+				},
+				isOpen: () => open(c.marks),
+			});
+		}
+		if (this.view === 'files') {
+			return out;
+		}
+		// Most of a block, or half the screen of a long one.
+		const seen = (el: Element, top: number, bottom: number) => {
+			const box = el.getBoundingClientRect();
+			return box.height > 0 && Math.min(box.bottom, bottom) - Math.max(box.top, top) >= Math.min(box.height * 0.8, (bottom - top) / 2);
+		};
+		const blocks = new Map<Passage, Element[]>();
+		const things = new Map<Passage, () => Thing>();
+		for (const { el, passage } of this.stops) {
+			const text = el.matches('.ctr-passage') ? el : el.querySelector('.ctr-passage')!;
+			const mine = [...text.children].filter(e => !e.matches('.ctr-on-text, .ctr-talk'));
+			blocks.set(passage, mine);
+			// Where there is code, reading marks the code.
+			things.set(passage, once(() => ({
+				key: passage.mark,
+				costs: [...mine.map(e => rules.word * (e.textContent!.match(/\S+/g)?.length ?? 0)), ...passage.asides.map(() => rules.aside)],
+			})));
+			out.push({
+				el: text, name: passage.id, kind: 'paragraph',
+				look: (top, bottom) => mine.flatMap((e, i) => seen(e, top, bottom) ? [[i, i + 1] as [number, number]] : []),
+				...(passage.changes.length === 0 && { thing: things.get(passage), parts: ranges => ranges.map(r => r[0]), isOpen: () => open([passage.mark]) }),
+			});
+		}
+		for (const { el, passage, index } of this.asides) {
+			out.push({
+				el, name: passage.asides[index].id, kind: 'example',
+				look: (top, bottom) => seen(el, top, bottom) ? [[0, 1]] : [],
+				...(passage.changes.length === 0 && { thing: things.get(passage), parts: () => [blocks.get(passage)!.length + index], isOpen: () => open([passage.mark]) }),
+			});
+		}
+		return out;
+	}
+
+	/** More of these was read. Mark what was read to its end; nothing on the screen moves. */
+	private readMore(things: Set<Thing>): void {
+		const marks = new Set([...things].filter(t => this.reading!.isRead(t)).map(t => t.key));
+		const read = [...[...this.views.keys()].filter(c => marks.has(c.marks.join())).flatMap(c => c.marks), ...this.review.passages.filter(p => p.changes.length === 0 && marks.has(p.mark)).map(p => p.mark)]
+			.filter(m => !this.viewed.has(m) && !this.cleared.has(m));
+		const before = this.offsetHere();
+		if (read.length > 0) {
+			this.automatic.push(read);
+			this.setViewed(read, true, 'reading');
+		} else {
+			const keys = new Set([...things].map(t => t.key));
+			this.views.forEach((view, c) => keys.has(c.marks.join()) && view.refreshMark());
+			this.save();
+		}
+		const by = this.offsetHere() - before;
+		if (by !== 0) {
+			this.scrollTo(this.scroller.scrollTop + by);
+		}
+	}
+
+	private offsetHere(): number {
+		const c = this.view === 'files' ? this.fileChange : this.place.change;
+		const view = c && this.views.get(c);
+		return view ? this.topOf(view.element) : this.offsetOfPlace();
+	}
+
+	private undoReading(): void {
+		let marks: string[] = [];
+		while (marks.length === 0 && this.automatic.length > 0) {
+			marks = this.automatic.pop()!.filter(m => this.by.get(m) === 'reading');
+		}
+		const text = marks.length === 0 ? 'Reading has marked nothing that could be taken back' : `${plural(marks.length, 'mark')} set by reading taken back`;
+		this.setViewed(marks, false, 'undo');
+		this.strip.show([h('span', { class: 'ctr-strip-text' }, text)]);
+		this.announce(text);
 	}
 
 	private marksOf(passages: Passage[]): string[] {
@@ -1550,12 +1700,17 @@ export class Screen implements MountedReview {
 		if (!this.keysOn && e.key !== '?' || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) {
 			return;
 		}
-		const action = this.actions[KEYS.find(k => k.keys.includes(e.key))?.action ?? ''];
-		if (action) {
+		const name = KEYS.find(k => k.keys.includes(e.key))?.action ?? '';
+		if (this.can(name)) {
 			e.preventDefault();
-			action();
+			this.actions[name]();
 		}
 	};
+
+	/** Whether a key does anything with this host. */
+	private can(action: string): boolean {
+		return action in this.actions && (this.reading !== undefined || action !== 'undoReading');
+	}
 
 	private readonly actions: Record<string, () => void> = {
 		nextPassage: () => this.move(1),
@@ -1568,6 +1723,7 @@ export class Screen implements MountedReview {
 		mark: () => this.toggleMark(),
 		markSection: () => this.toggleSectionMark(),
 		nextUnviewed: () => this.nextUnviewed(),
+		undoReading: () => this.undoReading(),
 		nextNote: () => this.moveNote(1),
 		previousNote: () => this.moveNote(-1),
 		comment: () => this.comment(),
@@ -1671,7 +1827,7 @@ export class Screen implements MountedReview {
 		this.openDialog(helpDialog(this.keysOn, on => {
 			this.keysOn = on;
 			this.save();
-		}));
+		}, action => this.can(action)));
 	}
 
 	private find(): void {
@@ -1714,6 +1870,14 @@ export class Screen implements MountedReview {
 		}
 	}
 
+	/** The page is hidden or closed; there may be no later chance. */
+	private readonly onLeave = (e: Event) => {
+		if (document.visibilityState === 'hidden' || e.type === 'pagehide') {
+			this.watcher?.look();
+			this.flush();
+		}
+	};
+
 	private readonly flush = () => {
 		if (this.timer === undefined) {
 			return;
@@ -1721,6 +1885,18 @@ export class Screen implements MountedReview {
 		clearTimeout(this.timer);
 		this.timer = undefined;
 		const memory: ReviewMemory = { viewed: [...this.viewed], position: savePlace(this.review, this.place, this.offsetOfPlace()) };
+		if (this.by.size > 0) {
+			memory.by = Object.fromEntries(this.by);
+		}
+		if (this.cleared.size > 0) {
+			memory.cleared = [...this.cleared];
+		}
+		const { changes, files, passages } = this.review;
+		const done = new Set([...[...changes, ...files.flatMap(f => f.changes)].filter(c => isViewed(c, this.viewed)).map(c => c.marks.join()), ...passages.filter(p => this.viewed.has(p.mark)).map(p => p.mark)]);
+		const read = this.reading?.save(key => !done.has(key));
+		if (read && Object.keys(read).length > 0) {
+			memory.read = read;
+		}
 		if (this.layout !== 'auto') {
 			memory.layout = this.layout;
 		}

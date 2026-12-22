@@ -10,6 +10,7 @@ import { languageOf, splitTokens, startState, type Token, tokenizeLine } from '.
 import { type LinkActions, parseInline, renderInline } from './markdown';
 import { type Change, isOpen, isViewed, type Row, rowsFor, segments, threadsFor } from './model';
 import { noteElement } from './notes';
+import { type Range, toRanges } from './reading';
 
 /** Height of a line of code; the same in review.css. */
 export const LINE = 20;
@@ -87,6 +88,10 @@ export interface ChangeContext {
 	replied(thread: ReviewThread): void;
 	setViewed(changes: Change[], on: boolean): void;
 	openFile(change: Change, row?: number): void;
+	/** Its lines were folded or opened. */
+	folded(change: Change, open: boolean): void;
+	/** How much of a change was read, while it is not viewed. */
+	readOf(change: Change): { read: number; of: number } | undefined;
 }
 
 const tokensOf = new WeakMap<Row[], Token[][] | null>();
@@ -175,6 +180,8 @@ export class ChangeView {
 	private readonly checkbox: HTMLInputElement;
 	private readonly rows: Row[];
 	private readonly wider?: HTMLButtonElement;
+	private readonly head: HTMLElement;
+	private readonly read = h('span', { class: 'ctr-dim ctr-read', title: 'Read so far. The rest was not in view, or not long enough.' });
 	private chunks: Chunk[] = [];
 	private around: { above: Row[]; below: Row[]; top: boolean; end: boolean } = { above: [], below: [], top: false, end: false };
 
@@ -189,12 +196,13 @@ export class ChangeView {
 		}
 		const moved = hunk.previousFile && hunk.previousFile !== hunk.file;
 		const summary = hunk.summary?.trim();
-		const head = h('header', { class: 'ctr-change-head' },
+		this.head = h('header', { class: 'ctr-change-head' },
 			h('label', { class: 'ctr-check' }, this.checkbox),
 			h('div', { class: 'ctr-change-name' },
 				options.name && h('span', { class: 'ctr-path', title: hunk.file }, h('span', { class: 'ctr-name' }, ctx.nameOf(hunk.file))),
 				h('span', { class: 'ctr-dim ctr-line' }, this.rows.every(r => r.kind === 'add') && line === 1 ? 'new file' : line > 0 ? `line ${line}` : 'removed'),
 				h('span', { class: 'ctr-count' }, change.added > 0 && h('span', { class: 'ctr-plus' }, `+${change.added}`), change.removed > 0 && h('span', { class: 'ctr-minus' }, `\u2212${change.removed}`)),
+				this.read,
 				options.name === 'first' && moved && h('span', { class: 'ctr-dim ctr-from' }, `was ${hunk.previousFile}`),
 				change.stale && h('span', { class: 'ctr-stale', title: 'The pull request has another version of this hunk now, or none.' }, 'Changed since the tour was written'),
 			),
@@ -204,7 +212,7 @@ export class ChangeView {
 			),
 			(summary || options.note) && h('div', { class: 'ctr-summary' }, summary && renderInline(parseInline(summary), ctx.links), options.note),
 		);
-		this.element = h('article', { class: 'ctr-change', tabindex: -1, 'aria-label': `${hunk.file}, line ${line}` }, head, this.body);
+		this.element = h('article', { class: 'ctr-change', tabindex: -1, 'aria-label': `${hunk.file}, line ${line}` }, this.head, this.body);
 		this.element.dataset.id = change.id;
 		// Where every line is new, a colour on every line says nothing.
 		this.body.classList.toggle('is-only', change.added === 0 || change.removed === 0 && this.rows.every(r => r.kind !== 'same'));
@@ -217,7 +225,7 @@ export class ChangeView {
 	}
 
 	private unfoldButton(): void {
-		const button = h('button', { type: 'button', class: 'ctr-fold', on: { click: () => this.showBody() } }, plural(this.rows.length, 'line'));
+		const button = h('button', { type: 'button', class: 'ctr-fold', on: { click: () => { this.showBody(); this.ctx.folded(this.change, true); } } }, plural(this.rows.length, 'line'));
 		this.element.append(button);
 	}
 
@@ -235,6 +243,35 @@ export class ChangeView {
 		const done = this.change.marks.filter(m => this.ctx.viewed.has(m)).length;
 		this.checkbox.checked = isViewed(this.change, this.ctx.viewed);
 		this.checkbox.indeterminate = done > 0 && !this.checkbox.checked;
+		const read = this.ctx.readOf(this.change);
+		const text = read && read.read > 0 && read.read < read.of ? `${read.read} of ${plural(read.of, 'line')}` : '';
+		if (this.read.textContent !== text) {
+			this.read.textContent = text;
+		}
+	}
+
+	/** Which rows are on the screen between two heights, below the header that covers them. */
+	rowsBetween(top: number, bottom: number): Range[] {
+		const head = this.head.getBoundingClientRect();
+		// Without a height it is folded away, or no longer in the page.
+		if (this.body.hidden || head.height === 0) {
+			return [];
+		}
+		if (this.rows.length === 0) {
+			const box = this.element.getBoundingClientRect();
+			return box.top < bottom && box.bottom > top ? [[0, 1]] : [];
+		}
+		const from = Math.max(top, head.bottom);
+		const seen: number[] = [];
+		for (const c of this.chunks) {
+			const y = c.el.getBoundingClientRect().top;
+			// A line counts when at least three quarters of it can be seen.
+			const last = Math.min(c.to - c.from, Math.floor((bottom - y) / LINE + 0.25));
+			for (let i = Math.max(0, Math.ceil((from - y) / LINE - 0.25)); i < last; i++) {
+				seen.push(c.from + i);
+			}
+		}
+		return toRanges(seen);
 	}
 
 	private get opened(): Set<number> {
@@ -361,6 +398,7 @@ export class ChangeView {
 	private open(from: number): void {
 		this.opened.add(from);
 		this.render();
+		this.ctx.folded(this.change, true);
 		// The button that had the focus is gone.
 		this.element.focus({ preventScroll: true });
 	}
@@ -372,12 +410,16 @@ export class ChangeView {
 	/** Open every fold, or close them again. */
 	toggleFolds(): void {
 		if (this.showBody()) {
+			this.ctx.folded(this.change, true);
 			return;
 		}
 		const folds = this.folds();
 		const all = folds.every(f => this.opened.has(f));
 		folds.forEach(f => all ? this.opened.delete(f) : this.opened.add(f));
 		this.render();
+		if (folds.length > 0) {
+			this.ctx.folded(this.change, !all);
+		}
 	}
 
 	/** Make a row visible; returns its distance from the top of the hunk. */
