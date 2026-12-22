@@ -3,6 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
+import type { MarkChanges, MarkedBy } from '../../src/common/tourMarks';
 import type { CodeTourDocument } from '../../src/github/codeTourMarkdown';
 
 /**
@@ -15,8 +16,12 @@ export interface ReviewHost {
 	openFile?(target: FileTarget): void;
 	/** Lines `startLine..endLine` (1-based, inclusive) of a file before or after the change. Fewer lines mean the file ends there. */
 	loadLines?(target: LineTarget): Promise<string[]>;
-	/** Store this, and hand it back as `ReviewData.memory` next time. Plain JSON; called at most a few times a second. */
-	remember?(memory: ReviewMemory): void;
+	/**
+	 * Store this, and hand it back as `ReviewData.memory` next time. Plain JSON; called at most a few times a second.
+	 * Where a tour can be open on more than one screen, `changes` says what this one did to the marks since the last
+	 * call: store `withChanges(memory, stored, changes)`, and give the others `update({ marks: changes })`.
+	 */
+	remember?(memory: ReviewMemory, changes: MarkChanges): void;
 	/** Post a comment on lines of a file; resolves to the new thread. */
 	postComment?(comment: NewComment): Promise<ReviewThread>;
 	/** Reply to a thread; resolves to the new comment. */
@@ -57,8 +62,7 @@ export interface Feedback {
 	headSha?: string;
 }
 
-/** `hand`: a click or a key. `reading`: it was in view long enough. */
-export type MarkedBy = 'reading' | 'hand';
+export type { MarkChanges, MarkedBy };
 
 /** `time` is in milliseconds since `open`, from a clock that never jumps. Hunks are named `file:line`, paragraphs by an id. */
 export type ReadingEvent = { time: number } & (
@@ -231,8 +235,14 @@ export interface ReviewData {
 	reading?: Partial<ReadingRules> | false;
 }
 
+export type ReviewUpdate = Partial<Omit<ReviewData, 'memory' | 'reading'>> & { marks?: MarkChanges };
+
 export interface MountedReview {
-	/** Replace the given parts of the data; the reviewer keeps their place. */
-	update(changes: Partial<Omit<ReviewData, 'memory' | 'reading'>>): void;
+	/**
+	 * Replace the given parts of the data; the reviewer keeps their place, and every text they are writing.
+	 * `marks`: what was marked on another screen with the same tour. They are added to those here.
+	 */
+	update(changes: ReviewUpdate): void;
+	/** Take the screen down. A text that was not sent goes with it; to come back to it, hide the element instead. */
 	unmount(): void;
 }

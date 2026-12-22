@@ -4,8 +4,8 @@
  *--------------------------------------------------------------------------------------------*/
 
 // Entry of the bundle for web pages: one script that defines
-// `ChangeTourReview.mount`, and one stylesheet.
+// `ChangeTourReview.mount` and `.withChanges`, and one stylesheet.
 import './review.css';
-import { mount } from './index';
+import { mount, withChanges } from './index';
 
-(globalThis as unknown as { ChangeTourReview: { mount: typeof mount } }).ChangeTourReview = { mount };
+(globalThis as unknown as { ChangeTourReview: { mount: typeof mount; withChanges: typeof withChanges } }).ChangeTourReview = { mount, withChanges };

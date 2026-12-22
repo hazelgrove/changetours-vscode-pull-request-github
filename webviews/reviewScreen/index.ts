@@ -7,6 +7,7 @@ import type { MountedReview, ReviewData, ReviewHost } from './host';
 import { Screen } from './screen';
 
 export type * from './host';
+export { withChanges } from '../../src/common/tourMarks';
 
 /**
  * Show a change tour in `element`, which must have a height of its own.

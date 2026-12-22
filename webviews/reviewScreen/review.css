@@ -182,7 +182,7 @@
 .ctr kbd { font: 12px/1 var(--ctr-mono); border: 1px solid var(--ctr-line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; }
 .ctr .ctr-on-text { position: absolute; right: -8px; top: -30px; margin: 0; opacity: 0; display: flex; }
 .ctr-passage:hover .ctr-on-text, .ctr-on-text:focus-within { opacity: 1; }
-.ctr-talk:empty { display: none; }
+.ctr-talk:not(:has(.ctr-thread, .ctr-writer)) { display: none; }
 
 .ctr-ending { margin-top: 32px; }
 .ctr-ending h2 { font-size: 18.5px; margin: 32px 0 10px; }
@@ -249,7 +249,10 @@
 
 /* ---- comments ---- */
 .ctr-thread, .ctr-writer { margin: 6px 8px 8px 48px; padding: 10px 14px; background: var(--ctr-bg); border: 1px solid var(--ctr-line); border-radius: 8px; font-size: 14px; line-height: 1.5; max-width: 76ch; }
-.ctr-talk > * { margin: 10px 0 0; }
+/* Where a comment or reply is written; the box itself is moved in. */
+.ctr-slot { display: contents; }
+.ctr-slot:not(:empty) + .ctr-thread-foot { display: none; }
+.ctr-talk > *, .ctr-talk > .ctr-slot > * { margin: 10px 0 0; }
 .ctr-comment + .ctr-comment { margin-top: 12px; }
 .ctr-comment-by { display: flex; gap: 8px; align-items: baseline; font-size: 13px; }
 .ctr-comment-by time { font-size: 12px; }
@@ -263,6 +266,13 @@
 .ctr-writer-foot { display: flex; gap: 8px; margin-top: 8px; }
 .ctr-writer .ctr-error { font-size: 13px; margin-top: 6px; }
 .ctr-writer .ctr-error:empty { display: none; }
+.ctr-writer-asks { font-size: 13px; margin-bottom: 8px; }
+.ctr-writer-quote { display: block; margin-bottom: 8px; padding: 4px 8px; font: var(--ctr-code-size)/1.5 var(--ctr-mono); white-space: pre; overflow: hidden; text-overflow: ellipsis; background: var(--ctr-raised); border-radius: 5px; }
+.ctr-writer-quote:empty { display: none; }
+.ctr-writer-only-tray { display: none; }
+.ctr-tray { flex: none; max-height: 45%; overflow: auto; padding: 10px 16px; border-top: 1px solid var(--ctr-line); background: var(--ctr-raised); }
+.ctr-tray > .ctr-writer { margin: 0 auto 8px; }
+.ctr-tray .ctr-writer-only-tray { display: block; }
 
 /* ---- examples, tables, plots ---- */
 .ctr-block { font: 13px/1.55 var(--ctr-mono); background: var(--ctr-raised); border-radius: 6px; padding: 12px 14px !important; overflow-x: auto; white-space: pre; tab-size: 4; }
@@ -374,7 +384,7 @@
 .ctr.is-narrow { --ctr-gutter: 58px; }
 .ctr.is-narrow .ctr-n { width: 38px; padding-right: 6px; }
 .ctr.is-narrow :is(.ctr-thread, .ctr-writer, .ctr-note) { margin-left: 8px; }
-.ctr.is-narrow :is(.ctr-talk > *, .ctr-outside > .ctr-note) { margin-left: 0; }
+.ctr.is-narrow :is(.ctr-talk > *, .ctr-talk > .ctr-slot > *, .ctr-tray > .ctr-writer, .ctr-outside > .ctr-note) { margin-left: 0; }
 @media (hover: none) {
 	.ctr-tools, .ctr-passage.is-here .ctr-on-text, .is-here .ctr-on-text, .ctr figcaption > .ctr-more { opacity: 1; }
 	.ctr-live-frame:not(.is-in) .ctr-live-hint { opacity: 1; }

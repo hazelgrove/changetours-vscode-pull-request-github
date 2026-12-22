@@ -12,6 +12,7 @@ import { RateLimitBanner, type RateLimitNotice } from './rateLimitBanner';
 import { ReviewScreen } from './reviewScreenHost';
 
 import { type PrState } from './viewerModel';
+import { fromKeys, toKeys, withChanges } from '../../src/common/tourMarks';
 import { type CodeTourDocument, type HunkReference, parseCodeTourMarkdown, type TourNode } from '../../src/github/codeTourMarkdown';
 import { getMessageHandler, MessageHandler } from '../common/message';
 import { Tooltip } from '../common/tooltip';
@@ -37,6 +38,8 @@ function Root() {
 	const [doc, setDoc] = useState<CodeTourDocument | undefined>(undefined);
 	const [activePR, setActivePR] = useState<{ number: number; owner: string; repo: string } | undefined>(undefined);
 	const [isEditMode, setIsEditMode] = useState(false);
+	/** The tour as the review screen shows it, once it was open. */
+	const reviewed = useRef<CodeTourDocument | undefined>(undefined);
 	const [handler, setHandler] = useState<MessageHandler | undefined>(undefined);
 	const [scrollToNode, setScrollToNode] = useState<{ id: string; ts: number } | undefined>(undefined);
 	// The diff picker defaults to open: most authoring sessions immediately
@@ -151,6 +154,11 @@ function Root() {
 					// Forwarded from the extension after the user clicks Retry
 					// on a "threads" rate-limit banner. The viewer handles
 					// re-issuing the load since it owns the PR coordinates.
+					setViewerInbox({ ts: Date.now(), message });
+					return;
+				case 'codeTourViewer.markedElsewhere':
+					// Kept here too, for a review screen that is not there yet.
+					setInitialViewedKeys(prev => toKeys(withChanges(fromKeys(prev), fromKeys(prev), message.changes)));
 					setViewerInbox({ ts: Date.now(), message });
 					return;
 				case 'codeTourViewer.commentPosted':
@@ -464,6 +472,12 @@ function Root() {
 	}, [handler]);
 	const onDismissRateLimit = useCallback(() => setRateLimitNotice(undefined), []);
 
+	// The review screen stays when the edit mode begins, out of sight: somebody
+	// may be writing a comment there. It gets the edited tour when it is back.
+	if (doc && !isEditMode) {
+		reviewed.current = doc;
+	}
+
 	if (!doc) {
 		return <div className="loading-indicator">Loading...</div>;
 	}
@@ -481,29 +495,29 @@ function Root() {
 		/>
 	) : null;
 
+	const review = reviewed.current && (
+		<div key="review" style={{ display: isEditMode ? 'none' : 'flex', width: '100%', height: '100%' }}>
+			<ReviewScreen
+				doc={reviewed.current}
+				activePR={activePR}
+				postMessage={msg => handler?.postMessage(msg)}
+				inbox={viewerInbox}
+				onOpenDiff={onOpenDiff}
+				onCheckoutPR={onCheckoutPR}
+				initialViewedKeys={initialViewedKeys}
+				persistViewed={(keys, changes) => handler?.postMessage({ command: 'codeTourViewer.persistViewed', args: { keys, changes } })}
+				tourFilePath={tourFilePath}
+				prState={prState}
+				onRefreshPrState={onRefreshPrState}
+			/>
+		</div>
+	);
+
 	if (!isEditMode) {
 		return (
 			<div className="code-tour-app-root">
 				{rateLimitBanner}
-				<div style={{ display: 'flex', width: '100%', height: '100%' }}>
-					<ReviewScreen
-						doc={doc}
-						activePR={activePR}
-						postMessage={msg => handler?.postMessage(msg)}
-						inbox={viewerInbox}
-						onOpenDiff={onOpenDiff}
-						onCheckoutPR={onCheckoutPR}
-						initialViewedKeys={initialViewedKeys}
-						persistViewed={keys => {
-							// Kept here too, for coming back from the edit mode.
-							setInitialViewedKeys(keys);
-							handler?.postMessage({ command: 'codeTourViewer.persistViewed', args: { keys } });
-						}}
-						tourFilePath={tourFilePath}
-						prState={prState}
-						onRefreshPrState={onRefreshPrState}
-					/>
-				</div>
+				{review}
 			</div>
 		);
 	}
@@ -511,7 +525,8 @@ function Root() {
 	return (
 		<div className="code-tour-app-root">
 			{rateLimitBanner}
-			<div style={{ display: 'flex', width: '100%', height: '100%' }}>
+			{review}
+			<div key="edit" style={{ display: 'flex', width: '100%', height: '100%' }}>
 				<div style={{ flex: 1, minWidth: 0, height: '100%', overflowY: 'auto', borderRight: '1px solid var(--vscode-panel-border)' }}>
 					<CodeTourEditor
 					document={doc}

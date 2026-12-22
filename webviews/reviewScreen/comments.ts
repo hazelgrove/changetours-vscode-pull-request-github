@@ -3,33 +3,19 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { h, keepTyping, plural } from './dom';
-import type { NewComment, ReviewComment, ReviewHost, ReviewThread, Side } from './host';
+import { h, keepTyping, plural, scopeOf } from './dom';
+import type { ReviewComment, ReviewThread } from './host';
 import { type LinkActions, parseBlocks, renderBlocks } from './markdown';
-import type { Change } from './model';
-
-/** A comment that is being written; survives redrawing. */
-export interface Draft {
-	side: Side;
-	startLine: number;
-	endLine: number;
-	body: string;
-	error?: string;
-	/** Take the focus the next time it is drawn. */
-	focus?: boolean;
-}
 
 export interface CommentContext {
-	host: ReviewHost;
 	links: LinkActions;
+	canReply: boolean;
 	unavailable(): { comments?: string };
-	replied(thread: ReviewThread): void;
-	commented(state: 'started' | 'posted' | 'given up', on: string): void;
-}
-
-interface ComposerContext extends CommentContext {
-	setDraft(change: Change, draft: Draft | undefined): void;
-	posted(thread: ReviewThread): void;
+	reply(thread: ReviewThread, where: string): void;
+	/** Where a reply to this thread is written, when one is. */
+	slot(what: string, where: string): HTMLElement;
+	/** Resolved threads the reader opened. */
+	unfolded: Set<string>;
 }
 
 function comment(c: ReviewComment, links: LinkActions): HTMLElement {
@@ -43,119 +29,93 @@ function comment(c: ReviewComment, links: LinkActions): HTMLElement {
 	);
 }
 
-export function threadElement(thread: ReviewThread, ctx: CommentContext): HTMLElement {
+/** `where` tells apart the places one thread is shown at. */
+export function threadElement(thread: ReviewThread, where: string, ctx: CommentContext): HTMLElement {
 	const off = ctx.unavailable().comments;
 	const comments = thread.comments.map(c => comment(c, ctx.links));
-	const reply = h('button', { type: 'button', class: 'ctr-quiet', disabled: !!off, title: off }, 'Reply');
-	const foot = h('div', { class: 'ctr-thread-foot' }, ctx.host.reply && reply);
-	const on = `${thread.file}:${thread.endLine}`;
-	reply.addEventListener('click', () => {
-		ctx.commented('started', on);
-		const form = writer({
-			label: 'Reply', submit: 'Reply', body: '',
-			send: async body => {
-				thread.comments.push(await ctx.host.reply!(thread, body));
-				ctx.commented('posted', on);
-				ctx.replied(thread);
-			},
-			cancel: () => { ctx.commented('given up', on); form.replaceWith(foot); },
-		});
-		foot.replaceWith(form);
-		form.querySelector('textarea')!.focus();
-	});
+	const foot = h('div', { class: 'ctr-thread-foot' }, ctx.canReply && h('button', { type: 'button', class: 'ctr-quiet', disabled: !!off, title: off, on: { click: () => ctx.reply(thread, where) } }, 'Reply'));
+	const slot = ctx.slot(replyTo(thread.id), where);
 	if (thread.resolved) {
-		return h('details', { class: 'ctr-thread is-resolved' }, h('summary', {}, `Resolved: ${plural(comments.length, 'comment')} by ${[...new Set(thread.comments.map(c => c.author ?? 'you'))].join(', ')}`), ...comments, foot);
+		const key = `${thread.id} ${where}`;
+		const details = h('details', { class: 'ctr-thread is-resolved', open: ctx.unfolded.has(key) }, h('summary', {}, `Resolved: ${plural(comments.length, 'comment')} by ${[...new Set(thread.comments.map(c => c.author ?? 'you'))].join(', ')}`), ...comments, slot, foot);
+		details.addEventListener('toggle', () => {
+			// Not when it was only taken out of the page.
+			if (details.isConnected) {
+				ctx.unfolded[details.open ? 'add' : 'delete'](key);
+			}
+		});
+		return details;
 	}
-	return h('div', { class: 'ctr-thread', role: 'group', 'aria-label': 'Comment thread' }, ...comments, foot);
+	return h('div', { class: 'ctr-thread', role: 'group', 'aria-label': 'Comment thread' }, ...comments, slot, foot);
 }
 
-interface WriterOptions {
+/** The name of the slots for a reply. */
+export const replyTo = (thread: string): string => `reply ${thread}`;
+
+export interface WriterOptions {
 	label: string;
 	submit: string;
-	body: string;
-	error?: string;
-	before?: HTMLElement;
+	/** Says what it is about; stands above the text. */
+	about?: HTMLElement;
 	send(body: string): Promise<void>;
 	cancel(): void;
-	input?(body: string): void;
 }
 
-export function writer(o: WriterOptions): HTMLElement {
+export interface Writer {
+	form: HTMLElement;
+	area: HTMLTextAreaElement;
+	/** Whether it can be sent at the moment. */
+	allow(on: boolean): void;
+}
+
+export function writer(o: WriterOptions): Writer {
 	const area = h('textarea', { rows: 3, 'aria-label': o.label, placeholder: 'Markdown' });
-	area.value = o.body;
-	const error = h('p', { class: 'ctr-error', role: 'alert' }, o.error ?? '');
+	const error = h('p', { class: 'ctr-error', role: 'alert' });
 	const send = h('button', { type: 'button', class: 'ctr-primary', title: 'Ctrl or \u2318 and Enter' }, o.submit);
 	const cancel = h('button', { type: 'button', class: 'ctr-quiet' }, 'Cancel');
+	let allowed = true;
+	let sending = false;
+	const refresh = () => {
+		send.disabled = sending || !allowed;
+		area.readOnly = sending;
+		send.textContent = sending ? 'Sending\u2026' : o.submit;
+	};
 	const submit = async () => {
 		const body = area.value.trim();
 		if (body === '' || send.disabled) {
 			area.focus();
 			return;
 		}
-		send.disabled = area.readOnly = true;
-		send.textContent = 'Sending\u2026';
+		sending = true;
+		refresh();
 		error.textContent = '';
 		try {
 			await o.send(body);
 		} catch (e) {
 			// The text stays; nothing written is ever lost to a failed request.
 			error.textContent = `Not sent: ${e instanceof Error ? e.message : e}`;
-			send.disabled = area.readOnly = false;
-			send.textContent = o.submit;
-			area.focus();
+			sending = false;
+			refresh();
+			// Unless the reader is writing elsewhere by now.
+			const active = scopeOf(form).activeElement;
+			if (!active || active === document.body || form.contains(active)) {
+				area.focus({ preventScroll: true });
+			}
 		}
 	};
 	send.addEventListener('click', () => void submit());
 	cancel.addEventListener('click', o.cancel);
-	area.addEventListener('input', () => o.input?.(area.value));
-	const form = h('div', { class: 'ctr-writer' }, o.before, area, error, h('div', { class: 'ctr-writer-foot' }, send, cancel));
+	const form = h('div', { class: 'ctr-writer' }, o.about, area, error, h('div', { class: 'ctr-writer-foot' }, send, cancel));
 	form.addEventListener('keydown', e => {
 		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
 			e.preventDefault();
 			void submit();
-		} else if (e.key === 'Escape') {
+		} else if (e.key === 'Escape' && !e.isComposing) {
+			// While a character is being composed, Escape is about that one.
 			e.preventDefault();
 			o.cancel();
 		}
 		keepTyping(e);
 	});
-	return form;
-}
-
-/** A new comment under a line, with the lines it is about. */
-export function composer(change: Change, draft: Draft, ctx: ComposerContext): HTMLElement {
-	const { hunk } = change;
-	const number = (which: 'startLine' | 'endLine', label: string) => {
-		const input = h('input', { type: 'number', min: 1, value: draft[which], 'aria-label': label });
-		input.addEventListener('change', () => {
-			const n = parseInt(input.value, 10);
-			if (n > 0) {
-				const next = { ...draft, [which]: n };
-				next.startLine = Math.min(next.startLine, next.endLine);
-				ctx.setDraft(change, { ...next, focus: true });
-			}
-		});
-		return input;
-	};
-	const lines = h('div', { class: 'ctr-writer-lines' }, draft.side === 'old' ? 'Removed lines ' : 'Lines ', number('startLine', 'First line'), ' to ', number('endLine', 'Last line'));
-	const form = writer({
-		label: `Comment on ${hunk.file}`, submit: 'Comment', body: draft.body, error: draft.error, before: lines,
-		input: body => { draft.body = body; },
-		send: async body => {
-			const target: NewComment = {
-				file: draft.side === 'old' ? hunk.previousFile ?? hunk.file : hunk.file,
-				previousFile: hunk.previousFile, side: draft.side, startLine: draft.startLine, endLine: draft.endLine, body,
-			};
-			const thread = await ctx.host.postComment!(target);
-			ctx.commented('posted', `${target.file}:${target.endLine}`);
-			ctx.setDraft(change, undefined);
-			ctx.posted(thread);
-		},
-		cancel: () => { ctx.commented('given up', `${hunk.file}:${draft.endLine}`); ctx.setDraft(change, undefined); },
-	});
-	if (draft.focus) {
-		draft.focus = false;
-		queueMicrotask(() => form.querySelector('textarea')!.focus({ preventScroll: true }));
-	}
-	return form;
+	return { form, area, allow: on => { allowed = on; refresh(); } };
 }

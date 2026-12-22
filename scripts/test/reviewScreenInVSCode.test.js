@@ -186,6 +186,67 @@ function inVSCode(options) {
 		await keys('Escape');
 	});
 
+	/** The active field of the screen, wherever it is in the frame. */
+	const field = frame => frame.evaluate(() => {
+		const el = document.querySelector('.viewer-root > div:last-child').shadowRoot.activeElement;
+		return el && [el.value, el.selectionStart];
+	});
+	const command = async name => {
+		await win.keyboard.press('F1');
+		await win.locator('.quick-input-widget input').first().fill(`>${name}`);
+		await win.locator('.quick-input-list .monaco-list-row', { hasText: name }).first().waitFor();
+		await win.keyboard.press('Enter');
+	};
+
+	test('a text being written survives new threads, another tour, the theme and the edit mode', options, async () => {
+		const [frame] = await screens();
+		const tour = path.join(dir, 'work', TOUR);
+		const text = fs.readFileSync(tour, 'utf8');
+		const [, owner] = /^prOwner: (.*)$/m.exec(text);
+		const [, repo] = /^prRepo: (.*)$/m.exec(text);
+		// As the extension says it when the pull request is checked out.
+		const tell = message => frame.evaluate(res => window.postMessage({ res }, '*'), message);
+		await tell({ command: 'codeTourEditor.updateActivePR', activePR: { number: 2339, owner, repo } });
+		await frame.locator('.viewer-pr-warning').waitFor({ state: 'detached' });
+		await win.waitForTimeout(500);
+		await keys('g', 'n', 'c');
+		await frame.locator('.ctr-writer textarea').waitFor();
+		await win.keyboard.type('half done');
+		await keys('ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft');
+		const same = async what => assert.deepStrictEqual(await field(frame), ['half done', 4], what);
+		const about = await frame.locator('.ctr-change:has(.ctr-writer)').getAttribute('aria-label');
+		const numbers = () => frame.locator('.ctr-writer-lines input').last().inputValue();
+		const line = Number(await numbers());
+		const file = about.replace(/, line \d+$/, '');
+		await tell({ command: 'codeTourViewer.threadsLoaded', threads: [{ id: 'T', path: file, diffSide: 'RIGHT', startLine: line, endLine: line, originalStartLine: line, originalEndLine: line, isResolved: false, comments: [{ id: 1, body: 'Why?', user: { login: 'a' } }] }] });
+		await frame.locator('.ctr-change .ctr-thread').first().waitFor();
+		await same('new threads');
+		// Somebody writes another version of the tour, in which this file's hunks are ten lines further down.
+		let here = false;
+		fs.writeFileSync(tour, text.split('\n').map(l => {
+			here = l.startsWith('<!-- changetour:hunk ') ? l.includes(`file=${file}`) : here;
+			return here ? l.replace(/^@@ -(\d+)(,\d+)? \+(\d+)/, (_, a, n, b) => `@@ -${a}${n ?? ''} +${Number(b) + 10}`) : l;
+		}).join('\n').replace('# Evaluator streaming', '# Evaluator streaming, again'));
+		await frame.locator('h1', { hasText: 'again' }).waitFor();
+		await same('another tour');
+		assert.strictEqual(Number(await numbers()), line + 10);
+		set({ 'workbench.colorTheme': 'Default Light Modern' });
+		await frame.locator('.ctr[data-appearance=light]').waitFor();
+		await same('the theme');
+		await picture('writing');
+		set({ 'workbench.colorTheme': 'Default Dark Modern' });
+		await command('Toggle Edit / Review Mode');
+		await until(async () => !await frame.locator('.ctr').isVisible(), 'the edit mode');
+		await command('Toggle Edit / Review Mode');
+		await frame.locator('.ctr-writer textarea').waitFor();
+		await frame.locator('.ctr-writer textarea').click();
+		assert.strictEqual((await field(frame))[0], 'half done');
+		await keys('Escape');
+		fs.writeFileSync(tour, text);
+		await frame.locator('h1', { hasText: /streaming$/ }).waitFor();
+		await keys('g', 'J', 'J');
+	});
+
 	test('beside another editor it is one column, at the same place', options, async () => {
 		const [frame] = await screens();
 		const before = await place(frame);
@@ -200,6 +261,29 @@ function inVSCode(options) {
 			}), 'its paragraph on the screen');
 		}
 		await picture('narrow');
+	});
+
+	test('two editors with one tour add to each other\'s marks', options, async () => {
+		const both = await screens();
+		const count = async f => Number(/^\d+/.exec(await progress(f))[0]);
+		const before = await count(both[0]);
+		assert.strictEqual(await count(both[1]), before);
+		const changes = f => f.locator('.ctr-change > .ctr-change-head input[type=checkbox]');
+		const n = await changes(both[0]).count();
+		// Each marks another one, one right after the other.
+		await changes(both[0]).nth(n - 1).click();
+		await changes(both[1]).nth(n - 2).click();
+		for (const f of both) {
+			await until(async () => await count(f) === before + 2, 'both marks in both editors');
+		}
+		await win.waitForTimeout(600);
+		await keys('Control+w');
+		await until(async () => (await screens()).length === 1, 'one editor');
+		await (await screens())[0].locator('.ctr-scroll').click({ position: { x: 5, y: 200 } });
+		await keys('Control+w');
+		await until(async () => (await screens()).length === 0, 'none');
+		const frame = await open();
+		assert.strictEqual(await count(frame), before + 2);
 	});
 
 	test('nothing went wrong on the way', options, () => assert.deepStrictEqual(problems, []));

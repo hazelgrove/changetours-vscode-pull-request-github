@@ -24,6 +24,7 @@ import {
 } from './viewerModel';
 import { type CommentTarget, ViewerRightPane } from './viewerRightPane';
 import { DiffSide, type IComment, type IReviewThread } from '../../src/common/comment';
+import type { MarkChanges } from '../../src/common/tourMarks';
 import { type CodeTourDocument, type ExcludedHunkMarker, type HunkReference, isGlob, matchesGlob, type TourGroupNode, type TourHunkNode, type TourNode, type TourTextNode } from '../../src/github/codeTourMarkdown';
 import type { ChangeTourChangesData } from '../../src/github/views';
 import { Tooltip } from '../common/tooltip';
@@ -63,7 +64,13 @@ interface ViewerRetryLoadThreadsMessage {
 	command: 'codeTourViewer.retryLoadThreads';
 }
 
-export type ViewerInboxPayload = ViewerLoadThreadsMessage | ViewerCommentPostedMessage | ViewerReplyPostedMessage | ViewerFeedbackKeptMessage | ViewerCommentErrorMessage | ViewerRetryLoadThreadsMessage;
+/** Another editor with the same tour marked something. */
+interface ViewerMarkedElsewhereMessage {
+	command: 'codeTourViewer.markedElsewhere';
+	changes: MarkChanges;
+}
+
+export type ViewerInboxPayload = ViewerMarkedElsewhereMessage | ViewerLoadThreadsMessage | ViewerCommentPostedMessage | ViewerReplyPostedMessage | ViewerFeedbackKeptMessage | ViewerCommentErrorMessage | ViewerRetryLoadThreadsMessage;
 
 export interface ViewerInboxMessage {
 	ts: number;

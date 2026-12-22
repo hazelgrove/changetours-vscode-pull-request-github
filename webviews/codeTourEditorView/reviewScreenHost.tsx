@@ -7,8 +7,9 @@ import React, { useEffect, useRef } from 'react';
 import type { ViewerInboxMessage } from './codeTourViewer';
 import type { PrState } from './viewerModel';
 import type { IComment, IReviewThread } from '../../src/common/comment';
+import { fromKeys, type MarkChanges, toKeys } from '../../src/common/tourMarks';
 import type { CodeTourDocument, HunkReference } from '../../src/github/codeTourMarkdown';
-import { type Appearance, mount, type MountedReview, type ReviewComment, type ReviewData, type ReviewMemory, type ReviewThread } from '../reviewScreen';
+import { type Appearance, mount, type MountedReview, type ReviewComment, type ReviewData, type ReviewThread } from '../reviewScreen';
 // `!!` keeps the usual CSS loaders out: this stylesheet goes into the shadow root below.
 import css from '!!css-loader!../reviewScreen/review.css';
 
@@ -16,23 +17,6 @@ import css from '!!css-loader!../reviewScreen/review.css';
  * The review screen (`webviews/reviewScreen`) in VS Code: its host made of the
  * messages the extension already understands, and its colours made of the theme.
  */
-
-/** `persistViewed` stores a list of strings. All that is not a mark goes into one more string. */
-const MEMORY = 'review-screen:';
-
-export function toKeys({ viewed, ...rest }: ReviewMemory): string[] {
-	return [...viewed, MEMORY + JSON.stringify(rest)];
-}
-
-export function fromKeys(keys: string[]): ReviewMemory {
-	const viewed = keys.filter(k => !k.startsWith(MEMORY));
-	const rest = keys.find(k => k.startsWith(MEMORY));
-	try {
-		return { ...(rest ? JSON.parse(rest.slice(MEMORY.length)) : {}), viewed };
-	} catch {
-		return { viewed };
-	}
-}
 
 const THEME = `
 .ctr {
@@ -91,7 +75,7 @@ export interface ReviewScreenProps {
 	onOpenDiff: (hunk: HunkReference) => void;
 	onCheckoutPR: () => void;
 	initialViewedKeys: string[];
-	persistViewed: (keys: string[]) => void;
+	persistViewed: (keys: string[], changes: MarkChanges) => void;
 	tourFilePath: string | undefined;
 	prState: PrState | undefined;
 	onRefreshPrState: () => void;
@@ -145,7 +129,7 @@ export function ReviewScreen(props: ReviewScreenProps) {
 
 		const mounted = screen.current = mount(place, {
 			openFile: ({ file, previousFile, startLine, endLine, patch }) => latest.current.onOpenDiff({ file, previousFile, startLine, endLine, patch }),
-			remember: memory => latest.current.persistViewed(toKeys(memory)),
+			remember: (memory, changes) => latest.current.persistViewed(toKeys(memory), changes),
 			refresh: () => latest.current.onRefreshPrState(),
 			postComment: async ({ file, previousFile, side, startLine, endLine, body }) => {
 				const thread = await ask<IReviewThread>('codeTourViewer.addComment', {
@@ -200,6 +184,9 @@ export function ReviewScreen(props: ReviewScreenProps) {
 			case 'codeTourViewer.threadsLoaded':
 				threads.current = Array.isArray(message.threads) ? message.threads : [];
 				screen.current?.update({ threads: threads.current.map(toThread) });
+				return;
+			case 'codeTourViewer.markedElsewhere':
+				screen.current?.update({ marks: message.changes });
 				return;
 			case 'codeTourViewer.retryLoadThreads':
 				if (active) {

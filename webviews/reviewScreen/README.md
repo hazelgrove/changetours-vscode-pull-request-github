@@ -19,7 +19,7 @@ The element needs a height of its own. The screen scrolls inside it.
 
 | Function | For |
 |---|---|
-| `remember(memory)` | Store this JSON value and give it back as `memory` next time. A mark comes at once, a new position within half a second. It holds the viewed marks, how each was set (`by`: `'reading'` or `'hand'`), what was read of the rest, and the position. |
+| `remember(memory, changes)` | Store this JSON value and give it back as `memory` next time. `changes` is for a tour that is open twice, see below. A mark comes at once, a new position within half a second. It holds the viewed marks, how each was set (`by`: `'reading'` or `'hand'`), what was read of the rest, and the position. |
 | `openFile({ file, previousFile, side, startLine, endLine, patch })` | Open a file at some lines. |
 | `loadLines({ file, side, startLine, endLine })` | Promise of these lines, for "Show lines around". Fewer lines mean the file ends. |
 | `postComment({ file, side, startLine, endLine, body })` | Promise of the new thread. Reject to say why not; the text is kept. |
@@ -37,10 +37,15 @@ The element needs a height of its own. The screen scrolls inside it.
 - `threads`: `[{ id, file, side, startLine, endLine, resolved, comments: [{ id, author, createdAt, body, url }] }]`. `side` is `'old'` or `'new'`.
 - `notes`: findings of a review, `[{ id, kind, headline, body, file, side, startLine, endLine, state, url, actions }]`. See below.
 - `memory`: what `remember` was last given. Only for `mount`.
+- `marks`: marks set on another screen with this tour, the `changes` its `remember` got. Only for `update`.
 - `tourFile`: path of the tour in the repository. With it, paragraphs can be commented on.
 - `unavailable`: `{ comments, files }`, a sentence each, when something cannot be done right now.
 - `appearance`: `'light'` or `'dark'`. Default: what the browser says.
 - `reading`: other numbers for the marks set by reading, or `false` for none. Only for `mount`.
+
+**Texts being written** survive every `update`, with the caret where it was, until the reader sends or drops them. A comment goes along with its lines; `postComment` gets the numbers they have then. When a line is gone, changed, or could be one of two, the text stays, cannot be sent, and asks the reader for the line. A paragraph that changed is asked for in the same way. A reply whose thread is no longer in `threads` stands at the bottom until the thread is back. Only `unmount` ends them, so hide the element if the reader may come back to it: a hidden screen takes no keys. On a hunk that changed since the tour was written, `postComment` gets the present numbers of a line that is still there; other lines there cannot be commented on.
+
+**One tour on two screens** (two tabs, two editors): each `memory` has only the marks of its own screen, so storing it as it is loses the other's. Store `ChangeTourReview.withChanges(memory, stored, changes)`, where `stored` is what you have now, and give the other screens `update({ marks: changes })`. `changes` is `{ viewed: { mark: by }, cleared: [mark], read }`, plain JSON. A server can apply it to its own store the same way.
 
 **Findings** stand under their last line, and are counted in the outline; `f` goes to the next one. Line numbers are those of the pull request as it is now, so pass `pullRequest` too: then a hunk that only moved since the tour was written is shown where it is now.
 

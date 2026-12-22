@@ -14,6 +14,9 @@
 	const picker = document.getElementById('pick');
 	let mounted;
 	let comments = 0;
+	/** The other tabs with the same tour. */
+	let others;
+	const stored = name => { try { return JSON.parse(localStorage.getItem(`review:${name}`) ?? 'null') ?? undefined; } catch { return undefined; } };
 	const wait = ms => new Promise(r => setTimeout(r, ms));
 	const log = window.hostLog = [];
 	const kept = 'log' in document.body.dataset;
@@ -33,7 +36,12 @@
 		} : {}),
 		openFile: t => { log.push(['openFile', t]); },
 		openLink: url => { log.push(['openLink', url]); if (!query.has('test')) window.open(url, '_blank', 'noopener'); },
-		remember: memory => { log.push(['remember', memory]); localStorage.setItem(`review:${name}`, JSON.stringify(memory)); },
+		remember: (memory, changes) => {
+			log.push(['remember', memory, changes]);
+			// Another tab may have this tour open, too.
+			localStorage.setItem(`review:${name}`, JSON.stringify(ChangeTourReview.withChanges(memory, stored(name), changes)));
+			others?.postMessage(changes);
+		},
 		async loadLines(t) {
 			log.push(['loadLines', t]);
 			await wait(50);
@@ -79,8 +87,7 @@
 		mounted = undefined;
 		picker.hidden = true;
 		element.hidden = false;
-		let memory;
-		try { memory = JSON.parse(localStorage.getItem(`review:${name}`) ?? 'null') ?? undefined; } catch { }
+		let memory = stored(name);
 		const session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 		if (kept) {
 			const stored = await fetch(`log/marks?tour=${encodeURIComponent(name)}`).then(r => r.json()).catch(() => undefined);
@@ -98,6 +105,9 @@
 		}
 		const started = performance.now();
 		mounted = window.mounted = ChangeTourReview.mount(element, makeHost(name, session), { tour, memory, tourFile: `.changetours/${name}`, appearance: query.get('appearance') ?? undefined, ...more });
+		others?.close();
+		others = new BroadcastChannel(`review:${name}`);
+		others.onmessage = e => mounted.update({ marks: e.data });
 		document.body.offsetHeight;
 		window.openedIn = performance.now() - started;
 		document.title = name;

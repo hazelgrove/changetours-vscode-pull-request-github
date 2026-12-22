@@ -12,11 +12,19 @@ const STAY = 7000;
 
 const SAYS: Record<Feedback['kind'], string> = { wasted: 'Wasted my attention', missing: 'Something is missing' };
 
+interface Shown {
+	content: (Node | string)[];
+	closed?(): void;
+	/** Something in it still needs the reader; then it does not go away by itself. */
+	busy?(): boolean;
+}
+
 /** A strip at the bottom that says what was just done. It takes neither room nor the focus, and goes away by itself. */
 export class Strip {
 	readonly element = h('div', { class: 'ctr-strip', role: 'group', 'aria-label': 'Just done' });
 	private timer?: ReturnType<typeof setTimeout>;
-	private closed?: () => void;
+	private shown?: Shown;
+	private readonly next: Shown[] = [];
 
 	constructor() {
 		this.element.hidden = true;
@@ -25,26 +33,49 @@ export class Strip {
 		}
 	}
 
-	show(content: (Node | string)[], closed?: () => void): void {
-		this.close();
+	show(content: (Node | string)[], more?: Omit<Shown, 'content'>): void {
+		this.end();
 		this.element.replaceChildren(...content);
 		this.element.hidden = false;
-		this.closed = closed;
+		this.shown = { content, ...more };
 		this.wait();
 	}
 
+	/** Show this when nothing else is there. */
+	showLater(content: (Node | string)[], more: Omit<Shown, 'content'>): void {
+		if (this.element.hidden) {
+			this.show(content, more);
+		} else {
+			this.next.push({ content, ...more });
+		}
+	}
+
 	close(): void {
+		this.end();
+		const next = this.next.shift();
+		if (next) {
+			this.show(next.content, next);
+		}
+	}
+
+	private end(): void {
 		clearTimeout(this.timer);
-		const { closed } = this;
-		this.closed = undefined;
-		closed?.();
+		const { shown } = this;
+		this.shown = undefined;
 		this.element.hidden = true;
+		shown?.closed?.();
 	}
 
 	private wait(): void {
 		clearTimeout(this.timer);
+		if (this.element.hidden) {
+			return;
+		}
 		this.timer = setTimeout(() => {
-			if (this.element.matches(':hover') || this.element.contains(scopeOf(this.element).activeElement)) {
+			if (!this.element.isConnected) {
+				return;
+			}
+			if (this.shown?.busy?.() || this.element.matches(':hover') || this.element.contains(scopeOf(this.element).activeElement)) {
 				this.wait();
 			} else {
 				this.close();
@@ -71,7 +102,10 @@ export class FeedbackStrip {
 		}
 		const message = h('span', { class: 'ctr-strip-text' }, `${SAYS[feedback.kind]}: ${where}`);
 		const why = h('input', { type: 'text', maxlength: 500, placeholder: feedback.kind === 'wasted' ? 'Why? (x again)' : 'What? (X again)', 'aria-label': feedback.kind === 'wasted' ? 'Why, in a line (optional)' : 'What, in a line (optional)' });
+		/** The text that is on its way or has arrived. */
+		let given = '';
 		const post = async () => {
+			const text = given;
 			try {
 				await this.send({ ...feedback });
 				message.classList.remove('ctr-error');
@@ -79,13 +113,21 @@ export class FeedbackStrip {
 			} catch (e) {
 				message.classList.add('ctr-error');
 				message.textContent = `Not sent: ${e instanceof Error ? e.message : e}`;
+				if (text !== '' && text === given && !feedback.withdrawn) {
+					// Enter, or the next time it closes, sends it again. Until then it can be seen.
+					given = '';
+					if (this.last !== me) {
+						this.strip.showLater(content, shown);
+					}
+				}
 			}
 		};
+		const unsent = () => !feedback.withdrawn && why.value.trim() !== given;
 		// Also when the reader clicks elsewhere: what was written is not lost.
 		const say = () => {
-			const text = why.value.trim();
-			if (!feedback.withdrawn && text !== (feedback.text ?? '')) {
-				feedback.text = text || undefined;
+			if (unsent()) {
+				given = why.value.trim();
+				feedback.text = given || undefined;
 				void post();
 			}
 		};
@@ -101,8 +143,20 @@ export class FeedbackStrip {
 			}
 		});
 		const undo = h('button', { type: 'button', class: 'ctr-quiet', on: { click: () => { feedback.withdrawn = true; void post(); done(); } } }, 'Take back');
-		this.strip.show([message, why, undo], () => { say(); this.last = undefined; });
-		this.last = { feedback, key, why };
+		const me = { feedback, key, why };
+		const content = [message, why, undo];
+		const shown = {
+			closed: () => {
+				if (this.last === me) {
+					this.last = undefined;
+				}
+				say();
+			},
+			// A line begun is not sent before the reader is done, even when the window lost the focus.
+			busy: unsent,
+		};
+		this.strip.show(content, shown);
+		this.last = me;
 		void post();
 		return true;
 	}

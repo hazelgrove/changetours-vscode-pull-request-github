@@ -830,6 +830,396 @@ test('beside a folded heading the button is one line, on a phone too', concurren
 	assert.ok(heads.length === 4 && heads.every(([height, right]) => height < 40 && right <= 390), JSON.stringify(heads));
 });
 
+// ------------------------------------------------------------ texts being written
+
+const head = ['---', 'schemaVersion: 1', '---', '# T', ''];
+/** A hunk from its lines, with their signs; `at` is its first line before and after. */
+const diff = (at, ...rows) => {
+	const count = sign => rows.filter(r => r[0] !== sign).length;
+	return [`@@ -${at},${count('+')} +${at},${count('-')} @@`, ...rows].join('\n');
+};
+const block = (file, patch, more = '') => ['<details open>', '<summary>x</summary>', '', `<!-- changetour:hunk file=${file}${more} -->`, '', '```diff', patch, '```', '', '</details>', ''];
+const tourOf = (...parts) => [...head, ...parts.flat()].join('\n');
+const ROWS = [' let first = 1', ' let second = 2', '-let old = 3', '+let fresh = 3', '+let other = 4', ' let last = 5', ' }'];
+const update = (page, changes) => page.evaluate(c => window.mounted.update(c), changes);
+const posted = page => page.evaluate(() => window.hostLog.filter(([what]) => what === 'postComment').map(([, c]) => [c.file, c.side, c.startLine, c.endLine, c.body]));
+/** Click the number of a line of code, from its text. */
+const clickLine = (page, text, file = '') => page.locator(`.ctr-change${file && `[aria-label^="${file}"]`} .ctr-l`, { hasText: text }).first().locator('.ctr-n').click();
+/** The line of code right above the box, its text and where its caret is. */
+const writing = page => page.evaluate(() => {
+	const area = document.querySelector('.ctr-body .ctr-writer textarea, .ctr-tray .ctr-writer textarea');
+	const above = area && [...document.querySelectorAll('.ctr-l')].filter(l => l.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+	return { text: area?.value, caret: area?.selectionStart, focus: !!area && document.activeElement === area, above: above?.textContent.trim(), numbers: [...document.querySelectorAll('.ctr-writer-lines input')].map(i => i.value).join('-') };
+});
+/** `half done`, with the caret after `half`. */
+const typeHalf = async page => {
+	await page.keyboard.type('half done');
+	await keys(page, 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft', 'ArrowLeft');
+};
+const stillHalf = async (page, what) => {
+	const { text, caret, focus } = await writing(page);
+	assert.deepStrictEqual({ text, caret, focus }, { text: 'half done', caret: 4, focus: true }, what);
+};
+/** Browsers without `moveBefore` are to do the same. */
+const oldBrowser = page => page.evaluate(() => { delete Element.prototype.moveBefore; });
+
+test('a comment being written goes along with its lines when the tour is updated', concurrently, async t => {
+	const tour = (at, rows = ROWS) => tourOf('Words.', '', block('a.ml', diff(at, ...rows)));
+	const with1 = (i, line) => ROWS.map((r, k) => k === i ? line : r);
+	for (const [what, changes, line] of [
+		['the hunk moved', { tour: tour(110) }, 113],
+		['only the pull request moved', { pullRequest: { headSha: 'b', files: [{ file: 'a.ml', patch: diff(110, ...ROWS) }] } }, 113],
+		['a line above it is new', { tour: tour(100, [...ROWS.slice(0, 2), '+let inserted = 0', ...ROWS.slice(2)]) }, 104],
+		['another line of the hunk changed', { tour: tour(120, with1(3, '+let fresh = 33')) }, 123],
+		['the paragraph is another one', { tour: tour(110).replace('Words.', 'Other words.') }, 113],
+		['the hunk changed in the pull request only', { pullRequest: { headSha: 'b', files: [{ file: 'a.ml', patch: diff(130, ...with1(3, '+let fresh = 33')) }] } }, 133],
+	]) {
+		const page = await open(t, `along ${what}`, tour(100));
+		await clickLine(page, 'let other');
+		await typeHalf(page);
+		assert.strictEqual((await writing(page)).numbers, '103-103');
+		await update(page, changes);
+		await stillHalf(page, what);
+		assert.strictEqual((await writing(page)).above, 'let other = 4', what);
+		await keys(page, 'Control+Enter');
+		await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+		assert.deepStrictEqual(await posted(page), [['a.ml', 'new', line, line, 'half done']], what);
+	}
+});
+
+test('several lines and removed lines go along, too', concurrently, async t => {
+	const page = await open(t, 'several', tourOf('Words.', '', block('a.ml', diff(100, ...ROWS))));
+	await page.locator('.ctr-l', { hasText: 'let second' }).locator('.ctr-n').hover();
+	await page.mouse.down();
+	await page.locator('.ctr-l', { hasText: 'let other' }).locator('.ctr-n').hover();
+	await page.mouse.up();
+	await page.keyboard.type('range');
+	assert.strictEqual((await writing(page)).numbers, '101-103');
+	await update(page, { tour: tourOf('Words.', '', block('a.ml', diff(90, ...ROWS))) });
+	assert.strictEqual((await writing(page)).numbers, '91-93');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+	await clickLine(page, 'let old');
+	await page.keyboard.type('gone');
+	await update(page, { tour: tourOf('Words.', '', block('a.ml', diff(95, ...ROWS))) });
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+	assert.deepStrictEqual(await posted(page), [['a.ml', 'new', 91, 93, 'range'], ['a.ml', 'old', 97, 97, 'gone']]);
+});
+
+test('a comment whose line is gone, changed or in doubt is kept and asks for its line', concurrently, async t => {
+	const other = block('b.ml', diff(1, ' one', '+two', ' three'));
+	const before = tourOf('Words.', '', block('a.ml', diff(100, ...ROWS)), other);
+	const twice = [...ROWS.slice(0, 2), '+let other = 4', '-let old = 3', '+let changed = 0', '+let other = 4', '+let new_last = 5', ' }'];
+	for (const [what, tour, file] of [
+		['changed', tourOf('Words.', '', block('a.ml', diff(110, ...ROWS.map(r => r.replace('other = 4', 'other = 5')))), other), 'a.ml'],
+		['gone', tourOf('Words.', '', block('a.ml', diff(110, ...ROWS.filter(r => !r.includes('other')))), other), 'a.ml'],
+		['there twice', tourOf('Words.', '', block('a.ml', diff(110, ...twice)), other), 'a.ml'],
+		['without its hunk', tourOf('Words.', '', other), 'b.ml'],
+	]) {
+		const page = await open(t, `asks ${what}`, before);
+		await clickLine(page, 'let other');
+		await typeHalf(page);
+		await update(page, { tour });
+		await stillHalf(page, what);
+		assert.ok(await page.locator('.ctr-writer textarea').isVisible());
+		assert.match(await page.locator('.ctr-writer-asks').innerText(), /Click the number of the line/, what);
+		assert.match(await page.locator('.ctr-writer-quote').innerText(), /let other = 4/);
+		await keys(page, 'Control+Enter');
+		await page.waitForTimeout(200);
+		assert.deepStrictEqual(await posted(page), [], what);
+		// Where it is not found, the next update may have it again.
+		await update(page, { tour: before });
+		assert.deepStrictEqual([(await writing(page)).numbers, await page.locator('.ctr-writer-asks').isVisible()], ['103-103', false], what);
+		await update(page, { tour });
+		await clickLine(page, file === 'a.ml' ? 'let first' : 'two', file);
+		await stillHalf(page, what);
+		await keys(page, 'Control+Enter');
+		await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+		assert.deepStrictEqual(await posted(page), [[file, 'new', ...file === 'a.ml' ? [110, 110] : [2, 2], 'half done']], what);
+	}
+});
+
+test('a hunk that is older than the pull request sends the present line, or none', concurrently, async t => {
+	const now = ROWS.map(r => r.replace('fresh = 3', 'fresh = 33'));
+	const page = await open(t, 'older', tourOf('Words.', '', block('a.ml', diff(100, ...ROWS))), { more: { pullRequest: { headSha: 'b', files: [{ file: 'a.ml', patch: diff(140, ...now) }] } } });
+	await clickLine(page, 'let fresh');
+	assert.strictEqual(await page.locator('.ctr-writer').count(), 0);
+	assert.match(await page.locator('.ctr-strip').innerText(), /no longer has this line/);
+	await clickLine(page, 'let last');
+	await page.keyboard.type('here');
+	assert.match(await page.locator('.ctr-writer-lines').innerText(), /now 144 to 144/);
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+	assert.deepStrictEqual(await posted(page), [['a.ml', 'new', 144, 144, 'here']]);
+});
+
+const LONG = Array.from({ length: 40 }, (_, i) => i === 20 ? '+let middle = 20' : ` let line${i} = ${i}`);
+const THREAD = { id: 'T', file: 'a.ml', side: 'new', startLine: 120, endLine: 120, comments: [{ id: '1', author: 'a', body: 'Why?' }] };
+const MORE = { id: 'M', file: 'a.ml', side: 'new', startLine: 119, endLine: 119, comments: [{ id: '2', author: 'b', body: 'And this?' }] };
+
+test('what is being typed survives every redraw, with its caret', concurrently, async t => {
+	const tour = (at = 100, words = 'Second.') => tourOf('First.', '', block('a.ml', diff(at, ...LONG), ` highlights=new:${at + 20}-${at + 20}`), words, '', block('b.ml', diff(1, ' one', '+two', ' three')));
+	const moved = [THREAD, MORE].map(x => ({ ...x, startLine: x.startLine + 10, endLine: x.endLine + 10 }));
+	for (const old of [false, true]) {
+		for (const [what, begin] of [
+			['reply', page => page.locator('.ctr-thread button', { hasText: 'Reply' }).first().click()],
+			['paragraph', page => keys(page, 'Shift+C')],
+			['line', page => clickLine(page, 'let middle')],
+		]) {
+			const page = await open(t, `survives ${what} ${old}`, tour(), { more: { threads: [THREAD] } });
+			if (old) {
+				await oldBrowser(page);
+			}
+			await begin(page);
+			await typeHalf(page);
+			const top = () => page.evaluate(() => Math.round(document.activeElement.getBoundingClientRect().top));
+			const before = await top();
+			for (const [step, go] of [
+				['new threads', () => update(page, { threads: [THREAD, MORE] })],
+				['unfolding', () => page.locator('.ctr-change .ctr-fold').first().click()],
+				['findings', () => update(page, { notes: [{ id: 'n', kind: 'bug', headline: 'Look', file: 'a.ml', startLine: 118, endLine: 118 }] })],
+				['why one cannot comment', () => update(page, { unavailable: { comments: 'Not now.' } })],
+				['that one can again', () => update(page, { unavailable: {} })],
+				['a new tour', () => update(page, { tour: tour(110), threads: moved })],
+				['other words elsewhere', () => update(page, { tour: tour(110, 'Another second.') })],
+				['the theme', () => update(page, { appearance: 'dark' })],
+				['a small window', () => page.setViewportSize({ width: 600, height: 900 })],
+				['a large window', () => page.setViewportSize({ width: 1440, height: 900 })],
+			]) {
+				await go();
+				await settle(page);
+				await stillHalf(page, `${what}: ${step}, ${old ? 'old' : 'new'} browser`);
+				if (!step.includes('window') && step !== 'unfolding') {
+					assert.ok(Math.abs(await top() - before) <= 2 || step === 'new threads' && !old, `${what} jumps: ${step} ${before} ${await top()}`);
+				}
+			}
+			await page.keyboard.type('!');
+			await keys(page, 'Control+Enter');
+			await page.locator('.ctr-writer').waitFor({ state: 'detached' });
+			const sent = await page.evaluate(() => window.hostLog.filter(([w]) => w === 'postComment' || w === 'reply').map(([w, a, b]) => w === 'reply' ? [a, b] : [a.file, a.body]));
+			assert.deepStrictEqual(sent, [[what === 'reply' ? 'T' : what === 'line' ? 'a.ml' : `.changetours/survives paragraph ${old}`, 'half! done']]);
+		}
+	}
+});
+
+test('a reply or a paragraph comment without its place stands at the bottom', concurrently, async t => {
+	const page = await open(t, 'bottom', tourOf('First.', '', block('a.ml', diff(100, ...LONG)), 'Second.', '', block('b.ml', diff(1, ' one', '+two', ' three'))), { more: { threads: [THREAD] } });
+	await page.locator('.ctr-thread button', { hasText: 'Reply' }).click();
+	await typeHalf(page);
+	await update(page, { threads: [] });
+	await stillHalf(page, 'the thread is not there');
+	assert.ok(await page.locator('.ctr-tray textarea').isVisible());
+	await update(page, { threads: [THREAD] });
+	await stillHalf(page, 'it is back');
+	assert.strictEqual(await page.locator('.ctr-thread textarea').count(), 1);
+	await keys(page, 'Escape', 'g', 'Shift+C');
+	await typeHalf(page);
+	await update(page, { tour: tourOf('Another first.', '', block('a.ml', diff(100, ...LONG)), 'Second.', '', block('b.ml', diff(1, ' one', '+two', ' three'))) });
+	await stillHalf(page, 'the paragraph is another');
+	assert.match(await page.locator('.ctr-tray').innerText(), /paragraph this was about is gone or changed.*First\./);
+	await page.locator('.ctr-passage', { hasText: 'Second.' }).getByRole('button', { name: 'Comment on this paragraph' }).click();
+	await stillHalf(page, 'chosen again');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-passage', { hasText: 'Second.' }).locator('.ctr-thread').waitFor();
+});
+
+test('two boxes open at once do not disturb each other', concurrently, async t => {
+	const parts = (one, two) => tourOf('First.', '', block('a.ml', one), 'Second.', '', ...two ? [block('a.ml', two)] : []);
+	const [a, b] = [ROWS, [' let x = 1', '+let y = 2', '+let z = 3', ' let w = 4']];
+	const page = await open(t, 'two', parts(diff(100, ...a), diff(106, ...b)));
+	await clickLine(page, 'let other');
+	await page.keyboard.type('about other');
+	await clickLine(page, 'let z');
+	await page.keyboard.type('about z');
+	const boxes = () => page.evaluate(() => [...document.querySelectorAll('.ctr-writer')].map(w => [w.querySelector('textarea').value, w.querySelector('input').value]));
+	assert.deepStrictEqual(await boxes(), [['about other', '103'], ['about z', '108']]);
+	// The push made one hunk of the two.
+	await update(page, { tour: parts(diff(200, ...a, ...b)) });
+	assert.deepStrictEqual(await boxes(), [['about other', '203'], ['about z', '208']]);
+	// `c` goes on with what is open and does not move it.
+	await keys(page, 'Escape');
+	assert.deepStrictEqual(await boxes(), [['about other', '203']]);
+	await keys(page, 'k', 'c');
+	await page.keyboard.type('!');
+	assert.deepStrictEqual(await boxes(), [['about other!', '203']]);
+	// While one is on its way, the reader writes the next, a paragraph's.
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-passage', { hasText: 'First.' }).getByRole('button', { name: 'Comment on this paragraph' }).click({ force: true });
+	await page.keyboard.type('mv');
+	await page.locator('.ctr-change .ctr-thread').waitFor();
+	await page.keyboard.type('vm');
+	assert.strictEqual(await page.locator('.ctr-talk textarea').inputValue(), 'mvvm');
+	assert.strictEqual(await progress(page), '0 of 1 changes viewed'.replace('changes', 'change'));
+});
+
+test('a comment on a hunk the author folded opens it, and it stays open', concurrently, async t => {
+	const tour = words => tourOf(words, '', block('a.ml', diff(100, ...ROWS), ' collapsed').map(l => l.replace('<details open>', '<details>')), '## Later <!-- collapsed -->', '', 'Hidden.', '', block('b.ml', diff(1, ' one', '+two', ' three')));
+	const page = await open(t, 'author folded', tour('First.'));
+	assert.strictEqual(await page.locator('.ctr-change .ctr-l').first().isVisible(), false);
+	await keys(page, 'c');
+	await typeHalf(page);
+	await stillHalf(page);
+	await update(page, { tour: tour('First!') });
+	await stillHalf(page, 'updated');
+});
+
+test('a view that is not shown keeps its texts, and so does a screen that is hidden', concurrently, async t => {
+	const page = await open(t, 'views', tourOf('First.', '', block('a.ml', diff(100, ...ROWS)), 'Second.', '', block('b.ml', diff(1, ' one', '+two', ' three'))));
+	await clickLine(page, 'let other');
+	await page.keyboard.type('kept');
+	await page.locator('.ctr-tabs button', { hasText: 'All' }).click();
+	await update(page, { tour: tourOf('First.', '', block('a.ml', diff(110, ...ROWS))) });
+	await page.locator('.ctr-tabs button', { hasText: 'Tour' }).click();
+	await settle(page);
+	const { text, numbers, above } = await writing(page);
+	assert.deepStrictEqual([text, numbers, above], ['kept', '113-113', 'let other = 4']);
+	// The edit mode of VS Code hides the screen, whatever is open in it.
+	await page.locator('.ctr-bar button[aria-label="Find"]').click();
+	await page.evaluate(() => { document.getElementById('review').style.display = 'none'; });
+	await settle(page);
+	await keys(page, 'm');
+	assert.strictEqual(await page.locator('dialog').count(), 0);
+	await page.evaluate(() => { document.getElementById('review').style.display = ''; });
+	await settle(page);
+	assert.strictEqual((await writing(page)).text, 'kept');
+	assert.match(await progress(page), /^0 of/);
+});
+
+test('Escape while a character is being composed does not drop the text', concurrently, async t => {
+	const page = await open(t, 'composing', SMALL);
+	await keys(page, 'n', 'c');
+	await page.keyboard.type('text');
+	const escape = isComposing => page.locator('.ctr-writer textarea').evaluate((el, on) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: on, bubbles: true, cancelable: true })), isComposing);
+	await escape(true);
+	assert.strictEqual((await writing(page)).text, 'text');
+	await escape(false);
+	assert.strictEqual(await page.locator('.ctr-writer').count(), 0);
+});
+
+test('the search box goes on over an update, and finds things where they are now', concurrently, async t => {
+	const page = await open(t, 'search', SMALL);
+	await keys(page, '/');
+	await page.keyboard.type('Last');
+	await settle(page);
+	await keys(page, 'ArrowLeft');
+	await update(page, { tour: SMALL.replace('## Two', '## New\n\nLast but one.\n\n## Two') });
+	assert.deepStrictEqual(await page.evaluate(() => { const i = document.activeElement; return [i.value, i.selectionStart]; }), ['Last', 3]);
+	assert.strictEqual(await page.locator('.ctr-hit.is-text').count(), 2);
+	await keys(page, 'ArrowDown');
+	const wanted = await page.locator('.ctr-hit[aria-selected] .ctr-hit-where').textContent();
+	await keys(page, 'Enter');
+	assert.strictEqual((await here(page)).section, wanted);
+});
+
+test('why something wasted attention is not sent half, and not lost when it cannot be sent', concurrently, async t => {
+	const page = await open(t, 'why', SMALL, { query: '&record', setup: p => p.clock.install() });
+	const said = () => page.evaluate(() => window.hostLog.filter(([what]) => what === 'feedback').map(([, f]) => [f.startLine, f.text]));
+	await keys(page, 'n', 'x', 'x');
+	await page.keyboard.type('half');
+	// VS Code takes the focus away; the reader comes back after a while.
+	await page.evaluate(() => document.activeElement.blur());
+	await update(page, { tour: SMALL.replace('First.', 'First of all.') });
+	await page.clock.runFor(30000);
+	assert.strictEqual(await page.locator('.ctr-strip input').isVisible(), true);
+	assert.strictEqual((await said()).length, 1);
+	await page.locator('.ctr-strip input').press('End');
+	await page.keyboard.type(' a day');
+	await keys(page, 'Enter');
+	assert.strictEqual((await said()).pop()[1], 'half a day');
+	assert.strictEqual(await page.locator('.ctr-strip').isVisible(), false);
+	await page.clock.runFor(30000);
+	assert.strictEqual((await said()).length, 2);
+});
+
+test('a reason that could not be sent is there again', concurrently, async t => {
+	const page = await open(t, 'refused', SMALL);
+	await page.evaluate(async tour => {
+		window.mounted.unmount();
+		window.tries = [];
+		window.mounted = window.ChangeTourReview.mount(document.getElementById('review'), { feedback: async f => { window.tries.push(f.text); if (f.text && window.tries.length < 3) { throw new Error('no network'); } } }, { tour, reading: false });
+	}, SMALL);
+	await keys(page, 'n', 'x', 'x');
+	await page.keyboard.type('too long');
+	await keys(page, 'Enter');
+	await page.locator('.ctr-strip', { hasText: 'Not sent: no network' }).waitFor();
+	assert.strictEqual(await page.locator('.ctr-strip input').inputValue(), 'too long');
+	await page.locator('.ctr-strip input').press('Enter');
+	await settle(page);
+	assert.strictEqual(await page.locator('.ctr-strip').isVisible(), false);
+	assert.deepStrictEqual(await page.evaluate(() => window.tries), [undefined, 'too long', 'too long'].map(x => x ?? null).map((x, i) => i === 0 ? undefined : x));
+});
+
+test('after an update the same key is not taken for a reason on another hunk', concurrently, async t => {
+	const page = await open(t, 'same key', tourOf('A.', '', block('a.ml', diff(1, '+a')), 'B.', '', block('b.ml', diff(1, '+b'))), { query: '&record' });
+	await keys(page, 'x');
+	await update(page, { tour: tourOf('B.', '', block('b.ml', diff(1, '+b'))) });
+	await keys(page, 'g', 'x');
+	assert.deepStrictEqual(await page.evaluate(() => window.hostLog.filter(([what]) => what === 'feedback').map(([, f]) => f.file)), ['a.ml', 'b.ml']);
+});
+
+test('two screens with one tour add to the marks, and do not take each other\'s', concurrently, async t => {
+	const context = await browser.newContext();
+	t.after(() => context.close());
+	const start = async () => {
+		const page = await context.newPage();
+		page.setDefaultTimeout(5000);
+		await page.goto(`http://127.0.0.1:${port}/?test`);
+		await page.evaluate(([text]) => window.openTour('shared', text, { reading: false }), [SMALL]);
+		return page;
+	};
+	const [one, two] = [await start(), await start()];
+	const kept = page => page.evaluate(() => JSON.parse(localStorage.getItem('review:shared')));
+	const both = async wanted => {
+		for (const page of [one, two]) {
+			await page.locator(`.ctr-progress[title="${wanted} of 4 changes viewed"]`).waitFor({ state: 'attached' });
+		}
+		await one.waitForTimeout(450);
+	};
+	await keys(one, 'n', 'm');
+	await both(1);
+	await keys(two, 'n', 'n', 'm');
+	await both(2);
+	assert.strictEqual((await kept(one)).viewed.length, 2);
+	// Taking back counts, too, and moving about in one brings nothing back.
+	await keys(one, 'm');
+	await both(1);
+	await keys(two, 'j', 'k');
+	await two.waitForTimeout(450);
+	const { viewed, cleared, by } = await kept(two);
+	assert.deepStrictEqual([viewed.length, cleared.length, Object.values(by)], [1, 1, ['hand']]);
+	assert.deepStrictEqual([await checked(one), await checked(two)], [['b.ml'], ['b.ml']]);
+});
+
+test('in a folded section `m` is about the section, and `o` opens the section first', concurrently, async t => {
+	const page = await open(t, 'folded m', SMALL);
+	const opened = () => page.evaluate(() => window.hostLog.filter(([what]) => what === 'openFile').map(([, f]) => f.file));
+	await keys(page, 'J');
+	const toggle = page.locator('.ctr-head-toggle').first();
+	await toggle.click();
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+	assert.strictEqual(await page.locator('.ctr-head input').first().isChecked(), true);
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), []);
+	assert.strictEqual(await toggle.getAttribute('aria-expanded'), 'false');
+	await keys(page, 'o');
+	assert.strictEqual(await toggle.getAttribute('aria-expanded'), 'true');
+	assert.ok((await here(page)).changeSeen);
+	assert.deepStrictEqual(await opened(), ['a.ml']);
+	// Open, both are about the hunk again.
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), ['a.ml']);
+	// A folded file in All changes is the same.
+	await keys(page, 'a', 'g');
+	const file = page.locator('.ctr-file').first();
+	if (await file.locator('.ctr-file-body').isVisible()) {
+		await file.locator('.ctr-head-toggle').click();
+	}
+	await keys(page, 'o');
+	assert.ok(await file.locator('.ctr-change').first().isVisible());
+});
+
 test('the server beside the page keeps the log and gives the marks back', { skip }, async t => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-log-'));
 	const logging = await serve(port + 1, built, dir);

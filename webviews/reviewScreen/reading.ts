@@ -6,6 +6,9 @@
 
 import type { ReadingRules } from './host';
 import type { Row } from './model';
+import { readRanges, showRanges, toRanges } from '../../src/common/tourMarks';
+
+export { type Range, readRanges, showRanges, toRanges } from '../../src/common/tourMarks';
 
 /**
  * How long something must be on the screen to count as read, in milliseconds.
@@ -42,8 +45,6 @@ export interface Thing {
 	costs: number[];
 }
 
-export type Range = [from: number, to: number];
-
 /** The changed lines are the parts of a hunk; what is around them need not be read. */
 export function partsOf(rows: Row[], rules: ReadingRules): { costs: number[]; partAt: Int32Array } {
 	const costs: number[] = [];
@@ -59,26 +60,6 @@ export function partsOf(rows: Row[], rules: ReadingRules): { costs: number[]; pa
 		return { costs: [0], partAt: partAt.fill(0) };
 	}
 	return { costs, partAt };
-}
-
-export function toRanges(numbers: Iterable<number>): Range[] {
-	const out: Range[] = [];
-	for (const n of numbers) {
-		const last = out[out.length - 1];
-		if (last && last[1] === n) {
-			last[1]++;
-		} else {
-			out.push([n, n + 1]);
-		}
-	}
-	return out;
-}
-
-/** `[[0, 24], [30, 31]]` is `1-24,31`: people count from one. */
-export const showRanges = (ranges: Range[]): string => ranges.map(([a, b]) => b - a === 1 ? `${b}` : `${a + 1}-${b}`).join();
-
-export function readRanges(text: string): Range[] {
-	return text.split(',').map(s => /^(\d+)(?:-(\d+))?$/.exec(s)).flatMap(m => m ? [[Number(m[1]) - 1, Number(m[2] ?? m[1])] as Range] : []);
 }
 
 /**
@@ -147,10 +128,13 @@ export class Reading {
 		return out;
 	}
 
+	/** Add what was read before, or on another screen. */
 	restore(saved: Record<string, string>): void {
 		for (const [key, text] of Object.entries(saved)) {
 			const ranges = readRanges(text);
-			const progress = new Float32Array(Math.min(100000, Math.max(0, ...ranges.map(r => r[1]))));
+			const before = this.progress.get(key);
+			const progress = new Float32Array(Math.min(100000, Math.max(before?.length ?? 0, ...ranges.map(r => r[1]))));
+			progress.set(before ?? []);
 			ranges.forEach(([a, b]) => progress.fill(1, a, b));
 			this.progress.set(key, progress);
 		}

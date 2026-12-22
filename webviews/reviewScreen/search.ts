@@ -9,7 +9,8 @@ import { type Hit, type Review, search } from './model';
 const NAMES: Record<Hit['kind'], [string, string]> = { section: ['section', 'sections'], text: ['paragraph', 'paragraphs'], file: ['file', 'files'], code: ['line of code', 'lines of code'] };
 let lastQuery = '';
 
-export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialogElement {
+/** `again`: search once more, when the review is another one; what is typed and chosen stays. */
+export function searchDialog(review: () => Review, go: (hit: Hit) => void): { dialog: HTMLDialogElement; again(): void } {
 	const input = h('input', { type: 'text', enterkeyhint: 'search', placeholder: 'Find in text, files and code', 'aria-label': 'Find', autocomplete: 'off', spellcheck: 'false', role: 'combobox', 'aria-expanded': 'true', 'aria-controls': 'ctr-hits' });
 	const list = h('div', { class: 'ctr-hits', role: 'listbox', id: 'ctr-hits', 'aria-label': 'Results' });
 	const count = h('p', { class: 'ctr-dim ctr-hits-none', role: 'status' });
@@ -17,6 +18,8 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 	let hits: Hit[] = [];
 	let items: HTMLElement[] = [];
 	let at = 0;
+	/** What the results shown are for. */
+	let searched: string | undefined;
 
 	const choose = (i: number) => {
 		items[at]?.removeAttribute('aria-selected');
@@ -32,8 +35,8 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 		}
 	};
 	const run = () => {
-		lastQuery = input.value;
-		const found = search(review, input.value);
+		searched = input.value;
+		const found = search(review(), input.value);
 		hits = found.hits;
 		items = [];
 		const out: HTMLElement[] = [];
@@ -59,6 +62,7 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 	};
 	let frame = 0;
 	input.addEventListener('input', () => {
+		lastQuery = input.value;
 		cancelAnimationFrame(frame);
 		frame = requestAnimationFrame(run);
 	});
@@ -78,7 +82,7 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 	});
 	// Enter right after typing: search for what is there now, then go.
 	const run2 = () => {
-		if (input.value !== lastQuery) {
+		if (input.value !== searched) {
 			run();
 		}
 		take(at);
@@ -86,5 +90,13 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 	input.value = lastQuery;
 	run();
 	queueMicrotask(() => input.select());
-	return dialog;
+	const again = () => {
+		const same = (a: Hit, b: Hit) => a.kind === b.kind && a.text === b.text && a.file?.file === b.file?.file && a.section?.titleText === b.section?.titleText;
+		const chosen = hits[at];
+		const nth = chosen ? hits.slice(0, at).filter(x => same(x, chosen)).length : 0;
+		run();
+		const found = chosen ? hits.flatMap((x, i) => same(x, chosen) ? [i] : []) : [];
+		choose(found[nth] ?? found[0] ?? 0);
+	};
+	return { dialog, again };
 }

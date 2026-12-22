@@ -13,6 +13,7 @@ import { detectRateLimit, formatRateLimitMessage, recordObservedRateLimit } from
 import { RepositoriesManager } from './repositoriesManager';
 import { DiffSide } from '../common/comment';
 import Logger from '../common/logger';
+import { fromKeys, isNothing, MarkChanges, toKeys, withChanges } from '../common/tourMarks';
 import { Schemes } from '../common/uri';
 import { formatError } from '../common/utils';
 import { generateUuid } from '../common/uuid';
@@ -128,6 +129,8 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 	public static activeDocumentTracker: vscode.TextDocument | undefined = undefined;
 
 	private static readonly _webviewPanels = new Map<string, vscode.WebviewPanel>();
+	/** Every panel of a tour: beside another editor, or in another group, there is one more. */
+	private readonly _panelsOf = new Map<string, Set<vscode.WebviewPanel>>();
 	private static readonly _editModeByDocument = new Map<string, boolean>();
 	// Pre-registered initial mode for a URI; consumed when the webview sends `ready`.
 	// Lets commands like "Edit Change Tour" open the file directly in edit mode without
@@ -339,6 +342,8 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 
 		const key = document.uri.toString();
 		CodeTourEditorProvider._webviewPanels.set(key, webviewPanel);
+		const panels = this._panelsOf.get(key) ?? new Set();
+		this._panelsOf.set(key, panels.add(webviewPanel));
 
 		if (webviewPanel.active) {
 			CodeTourEditorProvider.activeDocumentTracker = document;
@@ -424,8 +429,15 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 		}
 
 		webviewPanel.onDidDispose(() => {
-			CodeTourEditorProvider._webviewPanels.delete(key);
-			CodeTourEditorProvider._editModeByDocument.delete(key);
+			panels.delete(webviewPanel);
+			const [left] = panels;
+			if (left) {
+				CodeTourEditorProvider._webviewPanels.set(key, left);
+			} else {
+				this._panelsOf.delete(key);
+				CodeTourEditorProvider._webviewPanels.delete(key);
+				CodeTourEditorProvider._editModeByDocument.delete(key);
+			}
 			messageDisposable.dispose();
 			changeDisposable.dispose();
 			viewStateDisposable.dispose();
@@ -645,10 +657,21 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 			}
 
 			case 'codeTourViewer.persistViewed': {
-				const { keys } = message.args as { keys: string[] };
+				const { keys, changes } = message.args as { keys: string[]; changes?: MarkChanges };
 				const stateKey = CodeTourEditorProvider._viewedStateKey(document.uri);
 				if (Array.isArray(keys) && keys.length > 0) {
-					await this._extensionContext.workspaceState.update(stateKey, keys);
+					// This editor knows only its own marks. Another one with the
+					// same tour may have added some, so what is stored stays.
+					const stored = this._extensionContext.workspaceState.get<string[]>(stateKey);
+					const kept = changes ? toKeys(withChanges(fromKeys(keys), stored && fromKeys(stored), changes)) : keys;
+					if (changes && !isNothing(changes)) {
+						for (const other of this._panelsOf.get(document.uri.toString()) ?? []) {
+							if (other !== panel) {
+								other.webview.postMessage({ res: { command: 'codeTourViewer.markedElsewhere', changes } });
+							}
+						}
+					}
+					await this._extensionContext.workspaceState.update(stateKey, kept);
 				} else {
 					await this._extensionContext.workspaceState.update(stateKey, undefined);
 				}

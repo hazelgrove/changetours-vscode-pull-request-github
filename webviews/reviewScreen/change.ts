@@ -3,14 +3,15 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { composer, type Draft, threadElement } from './comments';
-import { h, icon, plural } from './dom';
+import { type CommentContext, threadElement } from './comments';
+import { h, icon, plural, scopeOf } from './dom';
 import type { ReviewHost, ReviewNote, ReviewThread, Side } from './host';
 import { languageOf, splitTokens, startState, type Token, tokenizeLine } from './highlight';
 import { type LinkActions, parseInline, renderInline } from './markdown';
 import { type Change, isOpen, isViewed, type Row, rowsFor, segments, threadsFor } from './model';
 import { noteElement } from './notes';
 import { type Range, toRanges } from './reading';
+import type { OpenComment } from './writing';
 
 /** Height of a line of code; the same in review.css. */
 export const LINE = 20;
@@ -69,7 +70,7 @@ export class Drawer {
 }
 
 /** What a change needs from the screen around it. */
-export interface ChangeContext {
+export interface ChangeContext extends CommentContext {
 	host: ReviewHost;
 	drawer: Drawer;
 	links: LinkActions;
@@ -82,13 +83,16 @@ export interface ChangeContext {
 	unavailable(): { comments?: string; files?: string };
 	/** Folds opened by hand, by change; kept when a change is drawn again. */
 	opened: Map<string, Set<number>>;
-	draftFor(change: Change): Draft | undefined;
-	setDraft(change: Change, draft: Draft | undefined): void;
-	posted(thread: ReviewThread): void;
-	replied(thread: ReviewThread): void;
+	/** Comments being written in this change. */
+	writing(change: Change): OpenComment[];
+	/** Where this change is, for replies in it. */
+	whereOf(change: Change): string;
+	/** Somebody is writing in it, so it must not be folded away. */
+	busy(change: Change): boolean;
+	/** Draw something within an element again without touching what is being written there. */
+	keep(redraw: () => void, within: HTMLElement): void;
 	setViewed(changes: Change[], on: boolean): void;
 	openFile(change: Change, row?: number): void;
-	commented(state: 'started' | 'posted' | 'given up', on: string): void;
 	/** Its lines were folded or opened. */
 	folded(change: Change, open: boolean): void;
 	/** How much of a change was read, while it is not viewed. */
@@ -174,6 +178,17 @@ export function codeBlock(text: string, language: string): HTMLElement {
 	return pre;
 }
 
+/** `opened` has this for a hunk the author folded and the reader opened. */
+const BODY = -1;
+
+/** A click on a button that shows more lines does not take the focus from somebody who writes. */
+const staysWriting = (e: MouseEvent) => {
+	const at = e.currentTarget as HTMLElement;
+	if (scopeOf(at).activeElement?.closest('.ctr-writer')) {
+		e.preventDefault();
+	}
+};
+
 interface Chunk { from: number; to: number; el: HTMLElement }
 
 /** One hunk: a line that names it and the lines that matter. */
@@ -195,7 +210,7 @@ export class ChangeView {
 		this.checkbox = h('input', { type: 'checkbox', 'aria-label': `Viewed: ${hunk.file} line ${line}`, title: 'Viewed (v)', on: { change: () => ctx.setViewed([change], this.checkbox.checked) } });
 		const files = ctx.unavailable().files;
 		if (ctx.host.loadLines && change.hunk.startLine > 0) {
-			this.wider = h('button', { type: 'button', class: 'ctr-tool', title: 'Show lines around (w)', 'aria-label': 'Show lines around', on: { click: () => void this.widen() } }, icon('unfold'));
+			this.wider = h('button', { type: 'button', class: 'ctr-tool', title: 'Show lines around (w)', 'aria-label': 'Show lines around', on: { mousedown: staysWriting, click: () => void this.widen() } }, icon('unfold'));
 		}
 		const moved = hunk.previousFile && hunk.previousFile !== hunk.file;
 		const summary = hunk.summary?.trim();
@@ -220,8 +235,8 @@ export class ChangeView {
 		this.element.dataset.id = change.id;
 		// Where every line is new, a colour on every line says nothing.
 		this.body.classList.toggle('is-only', change.added === 0 || change.removed === 0 && this.rows.every(r => r.kind !== 'same'));
-		this.body.hidden = !!options.folded;
-		if (options.folded) {
+		this.body.hidden = !!options.folded && !this.opened.has(BODY) && !ctx.busy(change);
+		if (this.body.hidden) {
 			this.unfoldButton();
 		}
 		this.refreshMark();
@@ -239,6 +254,7 @@ export class ChangeView {
 			return false;
 		}
 		this.body.hidden = false;
+		this.opened.add(BODY);
 		this.element.querySelector(':scope > .ctr-fold')?.remove();
 		return true;
 	}
@@ -288,10 +304,11 @@ export class ChangeView {
 	}
 
 	private keep(threads: Map<number, ReviewThread[]>): number[] {
-		const draft = this.ctx.draftFor(this.change);
 		const out = [...threads.keys(), ...this.ctx.notesOn(this.change).filter(n => n.home && isOpen(n.note)).map(n => n.row)];
-		if (draft) {
-			out.push(this.rowOf(draft.side, draft.endLine));
+		for (const { line } of this.ctx.writing(this.change)) {
+			if (line) {
+				out.push(this.rowOf(line.side, line.line));
+			}
 		}
 		return out.filter(i => i >= 0);
 	}
@@ -300,8 +317,12 @@ export class ChangeView {
 		return this.rows.findIndex(r => (side === 'new' ? r.new : r.old) === line);
 	}
 
-	/** Draw the lines, folds, threads and an open comment. */
+	/** Draw the lines, folds, threads and the places of comments being written. */
 	render(): void {
+		this.ctx.keep(() => this.drawLines(), this.body);
+	}
+
+	private drawLines(): void {
 		this.ctx.drawer.forget(this.body);
 		this.chunks = [];
 		const { change, rows } = this;
@@ -310,15 +331,15 @@ export class ChangeView {
 		for (const { note, row } of this.ctx.notesOn(change)) {
 			notes.set(row, [...notes.get(row) ?? [], note]);
 		}
-		const draft = this.ctx.draftFor(change);
-		const draftRow = draft ? Math.max(0, this.rowOf(draft.side, draft.endLine)) : -1;
+		const writing = this.ctx.writing(change).map(w => ({ slot: this.ctx.slot(w.what, ''), row: w.line ? Math.max(0, this.rowOf(w.line.side, w.line.line)) : -1 }));
 		const parts = segments(rows, change.focus, this.keep(threads), this.opened);
 
 		const width = Math.max(1, ...rows.map(r => r.text.length + (r.text.includes('\t') ? 3 * r.text.split('\t').length : 0)));
 		const scroll = h('div', { class: 'ctr-x' });
 		let run: HTMLElement = h('div', { class: 'ctr-run' });
 		run.style.minWidth = `calc(${width + 1}ch + var(--ctr-gutter))`;
-		const out: HTMLElement[] = [];
+		// Without a line they stand first, and ask for one.
+		const out: HTMLElement[] = writing.filter(w => w.row === -1 || rows.length === 0).map(w => w.slot);
 		const chunk = (list: Row[], from: number, to: number, own: boolean) => {
 			for (let a = from; a < to; a += CHUNK) {
 				const b = Math.min(to, a + CHUNK);
@@ -349,23 +370,21 @@ export class ChangeView {
 		for (const part of parts) {
 			if (part.fold) {
 				const n = part.to - part.from;
-				breakRun(h('button', { type: 'button', class: 'ctr-fold', 'data-from': part.from, on: { click: () => this.open(part.from) } }, plural(n, part.from === 0 && part.to === rows.length ? 'line' : 'more line')));
+				breakRun(h('button', { type: 'button', class: 'ctr-fold', 'data-from': part.from, on: { mousedown: staysWriting, click: () => this.open(part.from) } }, plural(n, part.from === 0 && part.to === rows.length ? 'line' : 'more line')));
 				continue;
 			}
 			let from = part.from;
 			for (let i = part.from; i < part.to; i++) {
 				const here = threads.get(i) ?? [];
 				const found = notes.get(i) ?? [];
-				if (here.length === 0 && found.length === 0 && i !== draftRow) {
+				if (here.length === 0 && found.length === 0 && !writing.some(w => w.row === i)) {
 					continue;
 				}
 				chunk(rows, from, i + 1, true);
 				from = i + 1;
 				found.forEach(n => breakRun(noteElement(n, this.ctx.links)));
-				here.forEach(t => breakRun(threadElement(t, this.ctx)));
-				if (i === draftRow) {
-					breakRun(composer(change, draft!, this.ctx));
-				}
+				here.forEach(t => breakRun(threadElement(t, this.ctx.whereOf(change), this.ctx)));
+				writing.filter(w => w.row === i).forEach(w => breakRun(w.slot));
 			}
 			chunk(rows, from, part.to, true);
 		}
@@ -403,8 +422,10 @@ export class ChangeView {
 		this.opened.add(from);
 		this.render();
 		this.ctx.folded(this.change, true);
-		// The button that had the focus is gone.
-		this.element.focus({ preventScroll: true });
+		// The button that had the focus is gone. Somebody who writes goes on writing.
+		if (!scopeOf(this.element).activeElement?.closest('.ctr-writer')) {
+			this.element.focus({ preventScroll: true });
+		}
 	}
 
 	private folds(): number[] {
