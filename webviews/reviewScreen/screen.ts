@@ -39,6 +39,8 @@ interface Stop { el: HTMLElement; passage: Passage }
 
 type Move = Extract<ReadingEvent, { type: 'move' }>['how'];
 
+/** A box that ticked by itself less than this long ago may still have been seen empty. */
+const UNSEEN = 1000;
 /** Keys that go somewhere. */
 const MOVES = new Set(['nextPassage', 'previousPassage', 'nextSection', 'previousSection', 'nextChange', 'previousChange', 'viewed', 'nextUnviewed', 'nextNote', 'previousNote', 'tests', 'files', 'start', 'end', 'back']);
 
@@ -93,6 +95,12 @@ export class Screen implements MountedReview {
 	private plots: PlotFigure[] = [];
 	private asides: { el: HTMLElement; passage: Passage; index: number }[] = [];
 	private marks: (() => void)[] = [];
+	/** When each mark was set other than by this reader here: by reading, or on another screen. */
+	private readonly unasked = new Map<string, number>();
+	/** The pointer is down on a Viewed box, */
+	private pressing = false;
+	/** and until it is up, what may draw the box anew waits: a click on a replaced box is lost. */
+	private held?: Omit<ReviewUpdate, 'marks'>;
 	private readonly opened = new Map<string, Set<number>>();
 	private readonly toggled = new Map<string, boolean>();
 	private readonly writing: Writing;
@@ -213,7 +221,7 @@ export class Screen implements MountedReview {
 			keep: (redraw, within) => this.steady(() => this.writing.desk.keep(redraw, within)),
 			slot: (what, where) => this.writing.desk.slot(what, where),
 			reply: (thread, where) => this.steady(() => this.writing.reply(thread, where)),
-			setViewed: (changes, on) => this.setViewed(changes.flatMap(c => c.marks), on),
+			clickViewed: (change, on) => this.askViewed(change.marks, on),
 			openFile: (c, row) => this.openFile(c, row),
 			folded: (c, open) => {
 				this.recorder?.add({ type: 'fold', what: this.nameOf(c), open });
@@ -261,6 +269,11 @@ export class Screen implements MountedReview {
 		this.scroller.addEventListener('scroll', this.onScroll, { passive: true });
 		this.scroller.addEventListener('pointerdown', this.onPointerDown);
 		this.scroller.addEventListener('click', this.onClick);
+		this.root.addEventListener('pointerdown', this.onPress);
+		window.addEventListener('pointerup', this.onRelease, true);
+		window.addEventListener('pointercancel', this.onRelease, true);
+		window.addEventListener('contextmenu', this.onRelease, true);
+		window.addEventListener('blur', this.onRelease);
 		document.addEventListener('keydown', this.onKey);
 		window.addEventListener('pagehide', this.onLeave);
 		document.addEventListener('visibilitychange', this.onLeave);
@@ -275,10 +288,33 @@ export class Screen implements MountedReview {
 		if (marks) {
 			this.markedElsewhere(marks);
 		}
-		if (Object.keys(changes).length > 0) {
+		if (Object.keys(changes).length === 0) {
+			return;
+		}
+		if (this.pressing) {
+			this.held = { ...this.held, ...changes };
+		} else {
 			this.steady(() => this.take(changes));
 		}
 	}
+
+	private readonly onPress = (e: PointerEvent) => {
+		this.pressing ||= e.button === 0 && !!(e.target as Element).closest('.ctr-check');
+	};
+
+	private readonly onRelease = () => {
+		if (this.pressing) {
+			// The click comes right after the pointer is up, and before this.
+			setTimeout(() => {
+				this.pressing = false;
+				const { held } = this;
+				this.held = undefined;
+				if (held) {
+					this.steady(() => this.take(held));
+				}
+			});
+		}
+	};
 
 	private take(changes: Omit<ReviewUpdate, 'marks'>): void {
 		const keys = Object.keys(changes) as (keyof typeof changes)[];
@@ -350,6 +386,10 @@ export class Screen implements MountedReview {
 		document.removeEventListener('keydown', this.onKey);
 		document.removeEventListener('keydown', this.onReader, true);
 		window.removeEventListener('blur', this.onWindow);
+		window.removeEventListener('pointerup', this.onRelease, true);
+		window.removeEventListener('pointercancel', this.onRelease, true);
+		window.removeEventListener('contextmenu', this.onRelease, true);
+		window.removeEventListener('blur', this.onRelease);
 		window.removeEventListener('focus', this.onWindow);
 		window.removeEventListener('pagehide', this.onLeave);
 		document.removeEventListener('visibilitychange', this.onLeave);
@@ -849,7 +889,7 @@ export class Screen implements MountedReview {
 		const { files } = this.review;
 		const out = files.map(f => {
 			const marks = f.changes.flatMap(c => c.marks);
-			const check = h('input', { type: 'checkbox', title: 'File viewed (Shift+V)', 'aria-label': `File viewed: ${f.file}`, on: { change: () => this.setViewed(marks, check.checked) } });
+			const check = h('input', { type: 'checkbox', title: 'File viewed (Shift+V)', 'aria-label': `File viewed: ${f.file}`, on: { change: () => this.askViewed(marks, check.checked) } });
 			this.marks.push(() => {
 				const done = marks.filter(m => this.viewed.has(m)).length;
 				check.checked = marks.length > 0 && done === marks.length;
@@ -1518,6 +1558,11 @@ export class Screen implements MountedReview {
 				this.by.delete(m);
 				this.cleared.add(m);
 			}
+			if (by === 'reading') {
+				this.unasked.set(m, performance.now());
+			} else {
+				this.unasked.delete(m);
+			}
 		}
 		for (const m of changed) {
 			if (on) {
@@ -1535,11 +1580,28 @@ export class Screen implements MountedReview {
 		this.save(changed.length > 0);
 	}
 
+	/**
+	 * The reader asked, by box or key, for `marks` to be `on`. Unticking what has only just ticked by
+	 * itself was meant for the empty box: it stays ticked, by hand.
+	 */
+	private askViewed(marks: string[], on: boolean): void {
+		const since = performance.now() - UNSEEN;
+		if (!on && marks.some(m => (this.unasked.get(m) ?? -Infinity) > since)) {
+			marks.forEach(m => this.viewed.delete(m));
+			this.setViewed(marks, true);
+		} else {
+			this.setViewed(marks, on);
+		}
+	}
+
 	/** Another screen with this tour did this. What was done here since stands. */
 	private markedElsewhere({ viewed, cleared, read }: MarkChanges): void {
 		const mine = new Set([...Object.keys(this.unsaved.viewed), ...this.unsaved.cleared]);
 		for (const [mark, by] of Object.entries(viewed)) {
 			if (!mine.has(mark)) {
+				if (!this.viewed.has(mark)) {
+					this.unasked.set(mark, performance.now());
+				}
 				this.viewed.add(mark);
 				this.by.set(mark, by);
 				this.cleared.delete(mark);
@@ -1548,6 +1610,7 @@ export class Screen implements MountedReview {
 		for (const mark of cleared) {
 			if (!mine.has(mark)) {
 				this.viewed.delete(mark);
+				this.unasked.delete(mark);
 				this.by.delete(mark);
 				this.cleared.add(mark);
 			}
@@ -1737,7 +1800,7 @@ export class Screen implements MountedReview {
 	}
 
 	private setSectionViewed(s: Section, on: boolean): void {
-		this.setViewed(this.marksOf(allPassages(s)), on);
+		this.askViewed(this.marksOf(allPassages(s)), on);
 	}
 
 	/** Mark what is here and go on to what follows. */
@@ -1797,13 +1860,13 @@ export class Screen implements MountedReview {
 		}
 		const c = this.view === 'files' ? this.fileChange : this.place.change;
 		const marks = c?.marks ?? (this.view === 'tour' && p ? [p.mark] : []);
-		this.setViewed(marks, !marks.every(m => this.viewed.has(m)));
+		this.askViewed(marks, !marks.every(m => this.viewed.has(m)));
 	}
 
 	private toggleSectionMark(): void {
 		if (this.view === 'files') {
 			const marks = this.review.files[this.file]?.changes.flatMap(c => c.marks) ?? [];
-			this.setViewed(marks, !marks.every(m => this.viewed.has(m)));
+			this.askViewed(marks, !marks.every(m => this.viewed.has(m)));
 			return;
 		}
 		const s = this.review.passages[this.place.passage]?.section;

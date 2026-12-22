@@ -1220,6 +1220,63 @@ test('in a folded section `m` is about the section, and `o` opens the section fi
 	assert.ok(await file.locator('.ctr-change').first().isVisible());
 });
 
+test('a tick there was no time to see is not undone, by box or key', concurrently, async t => {
+	const page = await open(t, 'unseen', SMALL);
+	const marksNow = async () => (await remembered(page)).viewed;
+	const tickElsewhere = marks => update(page, { marks: { viewed: Object.fromEntries(marks.map(m => [m, 'reading'])), cleared: [] } });
+	const box = page.locator('.ctr-change input').first();
+	await keys(page, 'n', 'm');
+	const one = await marksNow();
+	// A tick by hand was seen.
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), []);
+	await marksNow();
+
+	for (const [what, press] of [['m', () => keys(page, 'm')], ['click', () => box.click()]]) {
+		await tickElsewhere(one);
+		await press();
+		assert.deepStrictEqual(await checked(page), ['a.ml'], what);
+		assert.deepStrictEqual(Object.values((await remembered(page)).by), ['hand'], what);
+		// Now it has been seen.
+		await press();
+		assert.deepStrictEqual(await checked(page), [], what);
+		await marksNow();
+	}
+
+	await keys(page, 'V');
+	const section = await marksNow();
+	await keys(page, 'V');
+	await marksNow();
+	await tickElsewhere(section);
+	await keys(page, 'V');
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+	await keys(page, 'V');
+	assert.deepStrictEqual(await checked(page), []);
+	await marksNow();
+
+	// After a second the key means what it says.
+	await tickElsewhere(one);
+	await page.waitForTimeout(1100);
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), []);
+
+	// The box is not replaced under the pointer.
+	await box.hover();
+	await page.mouse.down();
+	await update(page, { tour: SMALL.replace('First.', 'Changed.') });
+	await page.mouse.up();
+	await page.getByText('Changed.').first().waitFor();
+	assert.deepStrictEqual(await checked(page), ['a.ml']);
+});
+
+test('a tick by reading is not undone by a key pressed at once', concurrently, async t => {
+	const page = await open(t, 'unseen reading', SMALL, { more: { reading: QUICK } });
+	await keys(page, 'J');
+	await page.waitForFunction(() => document.querySelector('.ctr-change input').checked, undefined, { polling: 50 });
+	await keys(page, 'm');
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+});
+
 test('the server beside the page keeps the log and gives the marks back', { skip }, async t => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-log-'));
 	const logging = await serve(port + 1, built, dir);
@@ -1237,7 +1294,12 @@ test('the server beside the page keeps the log and gives the marks back', { skip
 	assert.match(await first.locator('#kept').innerText(), /keeps a record/);
 	await keys(first, 'J');
 	await first.waitForTimeout(1300);
-	await first.locator('.ctr-change input').first().click();
+	const box = first.locator('.ctr-change input').first();
+	await box.click();
+	// The first click keeps a box that reading has only just ticked, or ticks an empty one.
+	if (await box.isChecked()) {
+		await box.click();
+	}
 	await keys(first, 'x', 'x');
 	await first.keyboard.type('too long');
 	// Closed without a word: the last batch arrives all the same.

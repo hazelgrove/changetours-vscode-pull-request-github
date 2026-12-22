@@ -91,7 +91,8 @@ export interface ChangeContext extends CommentContext {
 	busy(change: Change): boolean;
 	/** Draw something within an element again without touching what is being written there. */
 	keep(redraw: () => void, within: HTMLElement): void;
-	setViewed(changes: Change[], on: boolean): void;
+	/** Its Viewed box was clicked, which left it `on`. */
+	clickViewed(change: Change, on: boolean): void;
 	openFile(change: Change, row?: number): void;
 	/** Its lines were folded or opened. */
 	folded(change: Change, open: boolean): void;
@@ -207,7 +208,7 @@ export class ChangeView {
 		const { hunk } = change;
 		this.rows = rowsFor(hunk);
 		const line = hunk.startLine || this.rows[0]?.old || 0;
-		this.checkbox = h('input', { type: 'checkbox', 'aria-label': `Viewed: ${hunk.file} line ${line}`, title: 'Viewed (v)', on: { change: () => ctx.setViewed([change], this.checkbox.checked) } });
+		this.checkbox = h('input', { type: 'checkbox', 'aria-label': `Viewed: ${hunk.file} line ${line}`, title: 'Viewed (v)', on: { change: () => ctx.clickViewed(change, this.checkbox.checked) } });
 		const files = ctx.unavailable().files;
 		if (ctx.host.loadLines && change.hunk.startLine > 0) {
 			this.wider = h('button', { type: 'button', class: 'ctr-tool', title: 'Show lines around (w)', 'aria-label': 'Show lines around', on: { mousedown: staysWriting, click: () => void this.widen() } }, icon('unfold'));
