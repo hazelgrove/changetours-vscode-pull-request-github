@@ -25,11 +25,7 @@ export interface ReviewHost {
 	refresh?(): void;
 	/** Follow a link. Without it, links open in a new tab. */
 	openLink?(url: string): void;
-	/**
-	 * Render a fenced block marked `live`. Without it, the program is shown as code.
-	 * An `iframe` needs `allow="focus-without-user-activation 'none'"` before its
-	 * `src`, or the page in it can take the keyboard when it loads.
-	 */
+	/** Render a fenced block marked `live`. Without it, the program is shown as code. */
 	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
 }
 

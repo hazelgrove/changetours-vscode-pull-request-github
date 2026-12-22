@@ -19,6 +19,18 @@ export function parseInfo(info: string): { language: string; flags: Record<strin
 	return { language, flags };
 }
 
+/** So long after a frame has loaded, its page may still be starting. */
+const RESTLESS = 15000;
+
+/** What to look for: the program's first line, when that is a comment. */
+export function captionOf(program: string): { caption?: string; rest: string } {
+	const [first, ...others] = program.replace(/^\s*\n/, '').split('\n');
+	const m = /^\s*(?:#\s+(.+?)\s*#?|#([^#]+)#|\/\/\s*(.+)|--\s+(.+)|\(\*\s*(.+?)\s*\*\)|\/\*\s*(.+?)\s*\*\/)\s*$/.exec(first);
+	const rest = others.join('\n').replace(/^\s*\n/, '');
+	const caption = m?.slice(1).find(Boolean)?.trim();
+	return caption && rest.trim() !== '' ? { caption, rest } : { rest: program };
+}
+
 export interface Example {
 	element: HTMLElement;
 	/** Start rendering; called when the example comes near. */
@@ -26,6 +38,8 @@ export interface Example {
 	setAppearance(appearance: Appearance): void;
 	/** Take keys and scrolling away from the example again. */
 	leave(): void;
+	/** Loading, or not long ago: what is inside may still scroll the page around it. */
+	restless(): boolean;
 	unmount(): void;
 }
 
@@ -33,9 +47,9 @@ export interface Example {
  * A live example. The frame has its size before anything is in it. What is
  * inside gets neither keys nor scrolling until the reader steps in.
  */
-export function liveExample(host: ReviewHost, program: string, info: ReturnType<typeof parseInfo>, code: HTMLElement, appearance: Appearance, whenTaken: () => void): Example {
+export function liveExample(host: ReviewHost, program: string, info: ReturnType<typeof parseInfo>, code: HTMLElement, caption: string | undefined, appearance: Appearance, whenTaken: () => void): Example {
 	const compare = !!info.flags.compare;
-	const height = Math.min(900, Math.max(80, parseInt(String(info.flags.height ?? ''), 10) || 260));
+	const height = Math.min(900, Math.max(80, parseInt(String(info.flags.height ?? ''), 10) || 320));
 	const sides: ExampleOptions['side'][] = compare ? ['before', 'after'] : [undefined];
 	const views: (ExampleView | undefined)[] = [];
 	let loaded = false;
@@ -46,9 +60,9 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 		const mount = h('div', { class: 'ctr-live-mount' });
 		// Inert: no focus, no clicks. The button over it lets the reader in.
 		mount.inert = true;
-		const enter = h('button', { type: 'button', class: 'ctr-live-enter', 'aria-label': `Use the ${side ? `${side} ` : ''}example` }, h('span', {}, 'Click to use'));
-		const frame = h('div', { class: 'ctr-live-frame' }, mount, enter);
-		frame.style.height = `${height}px`;
+		const enter = h('button', { type: 'button', class: 'ctr-live-enter', 'aria-label': `Use the ${side ? `${side} ` : ''}example` });
+		const frame = h('div', { class: 'ctr-live-frame' }, h('div', { class: 'ctr-live-pan' }, mount, enter), h('span', { class: 'ctr-live-hint', 'aria-hidden': 'true' }, 'Click to use'));
+		mount.style.height = `${height}px`;
 		enter.addEventListener('click', () => {
 			leave();
 			mount.inert = false;
@@ -69,34 +83,43 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 			}
 		}
 	};
-	// `inert` does not stop a page in a frame from taking the focus by script.
-	// In Chromium the host can forbid it (see `renderExample`). Elsewhere, whatever takes
-	// the focus uninvited gives it back. Of two frames that both take it, only
-	// the first is reported, so keep asking for a moment.
+	// `inert` does not stop a page in a frame from taking the focus by script,
+	// and nothing else does in every browser. So what takes the focus uninvited
+	// gives it back. Not in the event itself: that does not take hold. When it
+	// did, the window says `focus`; until then, try again.
 	const taken = () => {
 		const active = scopeOf(element).activeElement;
 		return !!active && panes.some(p => p.mount.inert && p.mount.contains(active));
 	};
-	let timers: ReturnType<typeof setTimeout>[] = [];
+	let trying: ReturnType<typeof setTimeout> | undefined;
 	const guard = () => {
-		if (!taken()) {
+		if (trying !== undefined || !taken()) {
 			return;
 		}
-		timers.forEach(clearTimeout);
-		timers = [0, 60, 200, 500, 1000].map(ms => setTimeout(() => {
-			if (panes.every(p => p.mount.inert) && (ms === 0 || scopeOf(element).activeElement === restored)) {
-				(scopeOf(element).activeElement as HTMLElement | null)?.blur();
-				window.focus();
-				whenTaken();
-				restored = scopeOf(element).activeElement;
+		let tries = 0;
+		const giveBack = () => {
+			if (++tries > 20 || panes.some(p => !p.mount.inert) || !document.hasFocus()) {
+				trying = undefined;
+				return;
 			}
-		}, ms));
+			// First the next try: `focus` may come before this is done.
+			trying = setTimeout(giveBack, 60);
+			(scopeOf(element).activeElement as HTMLElement | null)?.blur();
+			window.focus();
+			whenTaken();
+		};
+		trying = setTimeout(giveBack);
 	};
-	let restored: Element | null = null;
+	const given = () => {
+		clearTimeout(trying);
+		trying = undefined;
+	};
+	window.addEventListener('focus', given);
 	window.addEventListener('blur', guard);
 	document.addEventListener('focusin', guard);
 
 	code.hidden = true;
+	let loadedAt = 0;
 	const live = h('div', { class: compare ? 'ctr-live-panes is-compare' : 'ctr-live-panes' }, ...panes.map(p => p.pane));
 	const toggle = h('button', {
 		type: 'button', class: 'ctr-quiet', on: {
@@ -108,7 +131,7 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 			}
 		}
 	}, 'Code');
-	const element = h('figure', { class: 'ctr-live' }, h('figcaption', {}, h('span', {}, compare ? 'The same program before and after' : 'Example'), toggle), live, code);
+	const element = h('figure', { class: 'ctr-live' }, h('figcaption', {}, h('span', { class: caption ? 'ctr-caption' : '' }, caption ?? (compare ? 'The same program before and after' : 'Example')), toggle), live, code);
 
 	return {
 		element,
@@ -117,6 +140,11 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 				return;
 			}
 			loaded = true;
+			loadedAt = performance.now();
+			for (const p of panes) {
+				// `load` does not bubble, but it can be caught on the way down.
+				p.mount.addEventListener('load', () => { loadedAt = performance.now(); }, true);
+			}
 			panes.forEach((p, i) => {
 				try {
 					views[i] = host.renderExample!(p.mount, program, optionsFor(p.side));
@@ -131,8 +159,10 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 			views.forEach((v, i) => v?.update(program, optionsFor(panes[i].side)));
 		},
 		leave,
+		restless: () => loadedAt > 0 && performance.now() - loadedAt < RESTLESS,
 		unmount() {
-			timers.forEach(clearTimeout);
+			clearTimeout(trying);
+			window.removeEventListener('focus', given);
 			window.removeEventListener('blur', guard);
 			document.removeEventListener('focusin', guard);
 			views.forEach(v => v?.unmount());

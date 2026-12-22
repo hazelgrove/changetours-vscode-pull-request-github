@@ -51,7 +51,6 @@
 			const src = p => `${base}/${branch}/?name=${encodeURIComponent('example')}&share=${encodeURIComponent(p)}`;
 			const frame = document.createElement('iframe');
 			frame.title = options.side ? `Hazel, ${options.side} the change` : 'Hazel';
-			frame.allow = 'focus-without-user-activation \'none\'';
 			frame.src = src(program);
 			el.append(frame);
 			return {

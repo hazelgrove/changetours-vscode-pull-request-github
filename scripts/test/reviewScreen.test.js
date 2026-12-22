@@ -26,8 +26,12 @@ const skip = fs.existsSync(path.join(built, 'change-tour-review.js')) ? false : 
 const example = name => fs.readFileSync(path.join(root, 'examples', name), 'utf8');
 const DESIGN = 'design-first.changetour.md';
 const REAL = '2339.changetour.md';
-// Whatever a live example would load: a page that takes the keyboard.
-const GREEDY = '<!DOCTYPE html><body style="height:3000px"><input autofocus><script>window.focus();document.querySelector("input").focus()</script>';
+// What a live example loads: a page that takes the keyboard and
+// scrolls to its cursor, at once and again when it has started.
+const GREEDY = `<!DOCTYPE html><body style="height:3000px;margin:0"><div style="height:230px"></div><input autofocus><script>
+	const take = () => { const i = document.querySelector("input"); window.focus(); i.focus(); i.scrollIntoView({ block: "start" }); };
+	take(); setTimeout(take, 400);
+</script>`;
 
 let server;
 let browser;
@@ -35,7 +39,11 @@ let browser;
 before(async () => {
 	if (!skip) {
 		const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
-		[server, browser] = await Promise.all([serve(port, built), chromium.launch({ executablePath: process.env.CHROMIUM })]);
+		[server, browser] = await Promise.all([serve(port, built), chromium.launch({
+			executablePath: process.env.CHROMIUM,
+			// On in builds for testing, but not in the browsers people have.
+			args: ['--disable-features=BlockingFocusWithoutUserActivation'],
+		})]);
 	}
 });
 after(async () => {
@@ -46,7 +54,7 @@ after(async () => {
 const concurrently = { skip, concurrency: true };
 
 /** A page with a tour open in it. `more` goes to `mount`. */
-async function open(t, name, tour, { width = 1440, height = 900, more, setup, ...options } = {}) {
+async function open(t, name, tour, { width = 1440, height = 900, more, setup, greedy, ...options } = {}) {
 	const page = await browser.newPage({ viewport: { width, height }, ...options });
 	page.setDefaultTimeout(5000);
 	const errors = [];
@@ -55,7 +63,13 @@ async function open(t, name, tour, { width = 1440, height = 900, more, setup, ..
 		await page.close();
 		assert.deepStrictEqual(errors, []);
 	});
-	await page.route(/^https:/, r => r.fulfill({ contentType: 'text/html', body: GREEDY }));
+	await page.route(/^https:/, async r => {
+		if (greedy) {
+			// Late, when the reader is already there.
+			await new Promise(done => setTimeout(done, 400));
+		}
+		await r.fulfill({ contentType: 'text/html', body: greedy ? GREEDY : '<p>An example</p>' }).catch(() => { });
+	});
 	await page.goto(`http://127.0.0.1:${port}/?test`);
 	await setup?.(page);
 	await page.evaluate(([n, text, m]) => window.openTour(n, text, m), [name, tour, more]);
@@ -249,10 +263,10 @@ test('comments are posted, failures keep the text, replies arrive', concurrently
 });
 
 test('an example takes neither keys nor scrolling before it is asked to', concurrently, async t => {
-	const page = await open(t, DESIGN, example(DESIGN));
+	const page = await open(t, DESIGN, example(DESIGN), { greedy: true });
 	await keys(page, 'j', 'j');
 	await page.locator('.ctr-live iframe').nth(1).waitFor();
-	await page.waitForTimeout(700);
+	await page.waitForTimeout(1200);
 	const frames = page.frames().filter(f => f.url().startsWith('https:'));
 	assert.strictEqual(frames.length, 2);
 	const before = await here(page);
@@ -271,6 +285,57 @@ test('an example takes neither keys nor scrolling before it is asked to', concur
 	assert.deepStrictEqual(await page.locator('.ctr-live').first().locator('.ctr-live-side').allTextContents(), ['Before', 'After']);
 	const size = await page.locator('.ctr-live-frame').first().boundingBox();
 	assert.strictEqual(size.height, box.height);
+});
+
+test('an example has room, and is still in view when its page has started', concurrently, async t => {
+	for (const [width, columns] of [[1440, 1], [1900, 2], [390, 1]]) {
+		const page = await open(t, DESIGN, example(DESIGN), { width, greedy: true });
+		await keys(page, 'j', 'j', 'j', 'k');
+		await page.locator('.ctr-live iframe').nth(1).waitFor();
+		// Where things are in the pictures painted from now on, for a while.
+		const painted = await page.evaluate(async () => {
+			const tops = new Set();
+			for (const end = performance.now() + 1300; performance.now() < end;) {
+				await new Promise(requestAnimationFrame);
+				tops.add(document.querySelector('.ctr-live-frame').getBoundingClientRect().top);
+			}
+			return [...tops];
+		});
+		assert.strictEqual(painted.length, 1, painted.join());
+		const at = await page.evaluate(() => {
+			const [a, b] = [...document.querySelectorAll('.ctr-live-frame')].map(f => f.getBoundingClientRect());
+			return {
+				top: a.top, height: a.height, columns: a.top === b.top ? 2 : 1, wide: document.querySelector('.ctr-live iframe').clientWidth,
+				text: document.querySelector('.is-here .ctr-passage').getBoundingClientRect(), right: Math.max(a.right, b.right), bar: document.querySelector('.ctr-bar').getBoundingClientRect(),
+			};
+		});
+		assert.strictEqual(at.bar.top, 0);
+		assert.strictEqual(at.columns, columns);
+		assert.ok(at.right <= width, `the frame ends at ${at.right} of ${width}`);
+		assert.ok(at.wide >= 700 && at.height >= 300, JSON.stringify(at));
+		assert.ok(at.text.top >= at.bar.bottom && at.top >= at.text.bottom && at.top + at.height <= 900, JSON.stringify(at));
+		// The reader can still scroll.
+		const top = await page.locator('.ctr-scroll').evaluate(e => e.scrollTop);
+		await page.mouse.move(width / 2, 700);
+		await page.mouse.wheel(0, 200);
+		await page.waitForTimeout(100);
+		assert.strictEqual(await page.locator('.ctr-scroll').evaluate(e => e.scrollTop), top + 200);
+	}
+});
+
+test('the comment above an example is its caption, once', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	const live = page.locator('.ctr-live').first();
+	assert.strictEqual(await live.locator('figcaption span').first().textContent(), 'one definition for all lists');
+	await live.locator('button', { hasText: 'Code' }).click();
+	const code = await live.locator('.ctr-block').textContent();
+	assert.ok(code.startsWith('type List(a)'), code);
+});
+
+test('text without code beside it has the room', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	const [alone, beside] = await page.evaluate(() => ['.is-prose .ctr-passage', '.ctr-row:not(.is-prose, .is-stacked, .ctr-opening) .ctr-passage'].map(s => document.querySelector(s).clientWidth));
+	assert.ok(alone > 600 && alone < 800 && beside < 480, `${alone} ${beside}`);
 });
 
 test('every hunk names its file, and goes on doing so while its code scrolls', concurrently, async t => {

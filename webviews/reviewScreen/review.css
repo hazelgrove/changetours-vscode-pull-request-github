@@ -47,6 +47,7 @@
 	--ctr-gutter: 68px;
 
 	position: relative;
+	overflow: clip;
 	display: flex;
 	flex-direction: column;
 	height: 100%;
@@ -126,6 +127,11 @@
 .ctr-row > .ctr-text { grid-column: 1; min-width: 0; height: 100%; }
 .ctr-row > .ctr-code { grid-column: 2; min-width: 0; }
 .ctr-row.is-prose { padding-bottom: 14px; }
+/* No code beside it: the text has the room, up to a good measure. */
+.ctr-row:is(.is-prose, .is-stacked) > * { grid-column: 1 / -1; }
+.ctr-row.is-stacked > .ctr-code { margin-top: 18px; }
+.ctr-row.is-stacked .ctr-stick { position: static; }
+.is-stacked > .ctr-code > :is(.ctr-block, .ctr-table) { max-width: 54rem; }
 .ctr-stick { position: sticky; top: 20px; }
 .ctr .ctr-code > * + * { margin-top: 20px; }
 
@@ -288,19 +294,24 @@
 .ctr i.s3 { background: var(--ctr-series-3); }
 .ctr-tip { position: absolute; z-index: 3; pointer-events: none; padding: 6px 10px; font-size: 13px; line-height: 1.4; background: var(--ctr-bg); border: 1px solid var(--ctr-line); border-radius: 6px; box-shadow: 0 4px 16px rgb(0 0 0 / .14); width: max-content; max-width: 280px; }
 
-.ctr-live-panes { display: grid; gap: 12px; }
+.ctr .ctr-caption { color: var(--ctr-text); font-size: 14.5px; }
+.ctr-live-panes { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 12px; }
 .ctr-code { container-type: inline-size; }
-@container (min-width: 620px) {
-	.ctr-live-panes.is-compare { grid-template-columns: 1fr 1fr; }
+/* Side by side only when each has the 700 pixels an editor needs. */
+@container (min-width: 1412px) {
+	.ctr-live-panes.is-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 .ctr-live-side { font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-.ctr-live-frame { position: relative; border: 1px solid var(--ctr-line); border-radius: 6px; overflow: hidden; background: var(--ctr-raised); }
+/* clip: a page in the frame could scroll what is only hidden. */
+.ctr-live-frame { position: relative; border: 1px solid var(--ctr-line); border-radius: 6px; overflow: clip; background: var(--ctr-raised); }
 .ctr-live-frame.is-in { border-color: var(--ctr-accent); }
-.ctr-live-mount { height: 100%; }
+.ctr-live-pan { position: relative; overflow: auto hidden; scrollbar-width: thin; }
+.ctr-live-mount { min-width: 700px; }
 .ctr-live-mount > iframe { display: block; width: 100%; height: 100%; border: 0; }
-.ctr .ctr-live-enter { position: absolute; inset: 0; width: 100%; display: flex; align-items: flex-end; justify-content: flex-end; padding: 8px; border-radius: 0; }
-.ctr-live-enter span { font-size: 12px; line-height: 22px; padding: 0 8px; border-radius: 5px; background: var(--ctr-bg); color: var(--ctr-text); border: 1px solid var(--ctr-line); opacity: 0; }
-.ctr-live-enter:is(:hover, :focus-visible) span { opacity: 1; }
+.ctr .ctr-live-enter { position: absolute; inset: 0; width: 100%; min-width: 700px; border-radius: 0; }
+.ctr-live-enter:focus-visible { outline-offset: -3px; }
+.ctr-live-hint { position: absolute; right: 8px; bottom: 8px; pointer-events: none; font-size: 12px; line-height: 22px; padding: 0 8px; border-radius: 5px; background: var(--ctr-bg); color: var(--ctr-text); border: 1px solid var(--ctr-line); opacity: 0; }
+.ctr-live-frame:not(.is-in):is(:hover, :focus-within) .ctr-live-hint { opacity: 1; }
 
 /* ---- all changes ---- */
 .ctr[data-view='files'] .ctr-page { padding-top: 12px; max-width: 1240px; }
@@ -315,7 +326,7 @@
 /* ---- one column ---- */
 .ctr.is-single .ctr-row { display: block; }
 .ctr.is-single .ctr-row > .ctr-text { height: auto; }
-.ctr.is-single .ctr-row:not(.is-prose) > .ctr-code { margin-top: 18px; }
+.ctr.is-single .ctr-row > .ctr-code { margin-top: 18px; }
 .ctr.is-single .ctr-stick { position: static; }
 .ctr.is-single .ctr-page { max-width: 880px; margin: 0 auto; }
 .ctr.is-single .ctr-opening > .ctr-code { margin-top: 34px; }
@@ -336,7 +347,7 @@
 .ctr.is-narrow .ctr-talk > * { margin-left: 0; }
 @media (hover: none) {
 	.ctr-tools, .ctr-passage.is-here .ctr-on-text, .is-here .ctr-on-text { opacity: 1; }
-	.ctr-live-enter span { opacity: 1; }
+	.ctr-live-frame:not(.is-in) .ctr-live-hint { opacity: 1; }
 }
 
 /* ---- dialogs ---- */

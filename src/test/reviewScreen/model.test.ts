@@ -7,6 +7,7 @@
 /// <reference lib="dom" />
 
 import { default as assert } from 'assert';
+import { captionOf } from '../../../webviews/reviewScreen/example';
 import { tokenizeLine } from '../../../webviews/reviewScreen/highlight';
 import type { ReviewData } from '../../../webviews/reviewScreen/host';
 import { blockText, firstSentence, inlineText, parseBlocks, parseInline } from '../../../webviews/reviewScreen/markdown';
@@ -197,6 +198,16 @@ describe('Review screen', function () {
 	it('names files as briefly as it can', function () {
 		const r = review(['src/a/index.ts', 'src/b/index.ts', 'src/b/x.ts', 'index.ts'].flatMap(f => hunk(f, EDIT)));
 		assert.deepStrictEqual(Object.fromEntries(r.names), { 'src/a/index.ts': 'a/index.ts', 'src/b/index.ts': 'b/index.ts', 'src/b/x.ts': 'x.ts', 'index.ts': 'index.ts' });
+	});
+
+	it('takes the first comment of an example as its caption', function () {
+		assert.deepStrictEqual(captionOf('# the hole moves #\n\nlet x = 1 in x'), { caption: 'the hole moves', rest: 'let x = 1 in x' });
+		for (const line of ['#the hole#', '# the hole', '// the hole', '-- the hole', '(* the hole *)', '/* the hole */']) {
+			assert.strictEqual(captionOf(`${line}\nx`).caption, 'the hole', line);
+		}
+		for (const program of ['#include <a.h>\nx', 'let x = 1 in\nx', '# only a comment #']) {
+			assert.deepStrictEqual(captionOf(program), { rest: program });
+		}
 	});
 
 	it('goes from code to its tests and back', function () {

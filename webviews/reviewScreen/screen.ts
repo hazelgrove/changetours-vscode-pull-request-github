@@ -6,7 +6,7 @@
 import { type ChangeContext, ChangeView, codeBlock, Drawer, LINE } from './change';
 import { type Draft, threadElement, writer } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
-import { type Example, liveExample, parseInfo } from './example';
+import { captionOf, type Example, liveExample, parseInfo } from './example';
 import type { Appearance, Layout, MountedReview, ReviewData, ReviewHost, ReviewMemory, ReviewThread, SavedPosition, Side } from './host';
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
@@ -14,7 +14,7 @@ import {
 	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isTests, isViewed, leadOf, markSet, type Passage,
 	type Place, progressOf, type Review, savePlace, type Section,
 } from './model';
-import { plotData, plotFigure } from './plot';
+import { plotData, type PlotFigure, plotFigure } from './plot';
 import { searchDialog } from './search';
 
 /** Where the eye reads: this far below the top of the screen. */
@@ -62,7 +62,7 @@ export class Screen implements MountedReview {
 	private fileStops: HTMLElement[] = [];
 	private views = new Map<Change, ChangeView>();
 	private examples: Example[] = [];
-	private plots: { unmount(): void }[] = [];
+	private plots: PlotFigure[] = [];
 	private marks: (() => void)[] = [];
 	private readonly opened = new Map<string, Set<number>>();
 	private readonly toggled = new Map<string, boolean>();
@@ -71,6 +71,11 @@ export class Screen implements MountedReview {
 	private readonly links: LinkActions;
 	private dialog?: HTMLDialogElement;
 	private expectedTop = -1;
+	/** Where the reader or we scrolled to last. */
+	private top = 0;
+	/** Until then, scrolling is the reader's. */
+	private readerUntil = 0;
+	private lastFocus?: HTMLElement;
 	private frame = 0;
 	private timer?: ReturnType<typeof setTimeout>;
 	private single = false;
@@ -130,6 +135,11 @@ export class Screen implements MountedReview {
 			this.setPlace({ passage: 0, change: this.review.passages[0]?.changes[0] });
 		}
 
+		for (const type of ['wheel', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointermove', 'keydown']) {
+			this.root.addEventListener(type, this.onReader, { passive: true, capture: true });
+		}
+		document.addEventListener('keydown', this.onReader, true);
+		this.root.addEventListener('focusin', e => { this.lastFocus = e.target as HTMLElement; });
 		this.scroller.addEventListener('scroll', this.onScroll, { passive: true });
 		this.scroller.addEventListener('pointerdown', this.onPointerDown);
 		this.scroller.addEventListener('click', this.onClick);
@@ -184,6 +194,7 @@ export class Screen implements MountedReview {
 		this.flush();
 		cancelAnimationFrame(this.frame);
 		document.removeEventListener('keydown', this.onKey);
+		document.removeEventListener('keydown', this.onReader, true);
 		window.removeEventListener('pagehide', this.flush);
 		this.dark.removeEventListener('change', this.onDark);
 		this.resize.disconnect();
@@ -434,12 +445,18 @@ export class Screen implements MountedReview {
 			this.marks.push(() => view.refreshMark());
 			side.push(view.element);
 		}
-		const row = h('section', { class: `ctr-row${side.length === 0 ? ' is-prose' : ''}`, tabindex: -1 },
+		// Text beside code. Without code, or with something that needs room, one under the other.
+		const stacked = side.length > 0 && (p.changes.length === 0 || p.asides.some(a => this.needsRoom(a.block)));
+		const row = h('section', { class: `ctr-row${side.length === 0 ? ' is-prose' : stacked ? ' is-stacked' : ''}`, tabindex: -1 },
 			h('div', { class: 'ctr-text' }, h('div', { class: 'ctr-stick' }, text)),
 			side.length > 0 && h('div', { class: 'ctr-code' }, ...side),
 		);
 		this.stops.push({ el: row, passage: p });
 		return row;
+	}
+
+	private needsRoom(block: Passage['asides'][number]['block']): boolean {
+		return block.t === 'table' ? !!block.plot && !!plotData(block) : !!parseInfo(block.info).flags.live;
 	}
 
 	private aside(block: Passage['asides'][number]['block']): HTMLElement {
@@ -454,11 +471,15 @@ export class Screen implements MountedReview {
 			return figure.element;
 		}
 		const info = parseInfo(block.info);
-		const code = codeBlock(block.text, info.language);
-		if (!info.flags.live || !this.host.renderExample) {
-			return code;
+		if (!info.flags.live) {
+			return codeBlock(block.text, info.language);
 		}
-		const example = liveExample(this.host, block.text, info, code, this.appearance(), () => this.scroller.focus({ preventScroll: true }));
+		const { caption, rest } = captionOf(block.text);
+		const code = codeBlock(rest, info.language);
+		if (!this.host.renderExample) {
+			return caption ? h('figure', {}, h('figcaption', {}, h('span', { class: 'ctr-caption' }, caption)), code) : code;
+		}
+		const example = liveExample(this.host, block.text, info, code, caption, this.appearance(), () => this.giveFocusBack());
 		this.examples.push(example);
 		this.drawer.watch(example.element, () => example.load());
 		return example.element;
@@ -493,8 +514,9 @@ export class Screen implements MountedReview {
 		));
 	}
 
-	/** Text taller than the screen sticks with its end, not its beginning. */
+	/** Fit plots to their width. And text taller than the screen sticks with its end, not its beginning. */
 	private fitText(): void {
+		this.plots.forEach(p => p.fit());
 		if (this.view !== 'tour' || this.single) {
 			return;
 		}
@@ -696,14 +718,24 @@ export class Screen implements MountedReview {
 	}
 
 	private scrollTo(top: number): void {
+		this.readerUntil = 0;
 		this.scroller.scrollTop = top;
-		this.expectedTop = this.scroller.scrollTop;
+		this.top = this.expectedTop = this.scroller.scrollTop;
 	}
 
 	private readonly onScroll = () => {
-		if (Math.abs(this.scroller.scrollTop - this.expectedTop) < 1.5) {
+		const { scrollTop } = this.scroller;
+		if (Math.abs(scrollTop - this.expectedTop) < 1.5) {
+			this.top = scrollTop;
 			return;
 		}
+		// A page in a frame that scrolls to its own cursor scrolls us, too.
+		// When the reader did nothing and an example is starting, it was that.
+		if (performance.now() > this.readerUntil && this.examples.some(e => e.restless()) && document.hasFocus()) {
+			this.scrollTo(this.top);
+			return;
+		}
+		this.top = scrollTop;
 		this.expectedTop = -1;
 		if (this.frame === 0) {
 			this.frame = requestAnimationFrame(() => {
@@ -712,6 +744,21 @@ export class Screen implements MountedReview {
 			});
 		}
 	};
+
+	private readonly onReader = (e: Event) => {
+		if (e.type === 'pointermove' && (e as PointerEvent).buttons === 0) {
+			return;
+		}
+		// A flick goes on after the finger is gone, a drag of the scroll bar without further events.
+		const ms = e.type.startsWith('touch') ? 3000 : e.type === 'pointerdown' && e.target === this.scroller ? 5000 : 600;
+		this.readerUntil = Math.max(this.readerUntil, performance.now() + ms);
+	};
+
+	/** To what had the focus before a frame took it, a comment being written perhaps. */
+	private giveFocusBack(): void {
+		const last = this.lastFocus;
+		(last?.isConnected && !last.closest('.ctr-live') ? last : this.scroller).focus({ preventScroll: true });
+	}
 
 	/** The last of `list` that starts above the eye. Its tops ascend. */
 	private atEye(list: HTMLElement[]): number {

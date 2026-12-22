@@ -236,8 +236,15 @@ function drawXY(data: PlotData, width: number, title: string): SVGElement {
 	return out;
 }
 
+export interface PlotFigure {
+	element: HTMLElement;
+	/** Draw for the width there is now, so that what is below knows its place. */
+	fit(): void;
+	unmount(): void;
+}
+
 /** The plot with its legend, its readout and the table behind it. */
-export function plotFigure(data: PlotData, table: HTMLElement): { element: HTMLElement; unmount(): void } {
+export function plotFigure(data: PlotData, table: HTMLElement): PlotFigure {
 	const canvas = h('div', { class: 'ctr-canvas' });
 	const tip = h('div', { class: 'ctr-tip', hidden: true });
 	const box = h('div', { class: 'ctr-plotbox' }, canvas, tip);
@@ -257,13 +264,14 @@ export function plotFigure(data: PlotData, table: HTMLElement): { element: HTMLE
 	const element = h('figure', { class: 'ctr-plot' }, h('figcaption', {}, h('span', {}, caption), legend, toggle), box, table);
 
 	let width = 0;
-	const observer = new ResizeObserver(() => {
-		const now = Math.min(Math.floor(box.clientWidth), 720);
+	const fit = () => {
+		const now = Math.min(Math.floor(box.clientWidth), 1080);
 		if (now > 0 && now !== width) {
 			width = now;
 			canvas.replaceChildren(drawPlot(data, width));
 		}
-	});
+	};
+	const observer = new ResizeObserver(fit);
 	observer.observe(box);
 	box.addEventListener('pointermove', e => {
 		const mark = (e.target as Element).closest<SVGElement>('.ctr-mark');
@@ -280,5 +288,5 @@ export function plotFigure(data: PlotData, table: HTMLElement): { element: HTMLE
 		}
 	});
 	box.addEventListener('pointerleave', () => { tip.hidden = true; });
-	return { element, unmount: () => observer.disconnect() };
+	return { element, fit, unmount: () => observer.disconnect() };
 }
