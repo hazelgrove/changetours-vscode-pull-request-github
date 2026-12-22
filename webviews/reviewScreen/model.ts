@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import type { PullRequestFile, ReviewData, ReviewThread, SavedPosition, Side } from './host';
+import type { PullRequestFile, ReviewData, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
 import { type Block, blockText, type CodeBlock, firstSentence, type Inline, inlineText, parseBlocks, type TableBlock } from './markdown';
 import {
 	type CodeTourDocument,
@@ -723,6 +723,69 @@ export function progressOf(passages: Passage[], viewed: ReadonlySet<string>): Pr
 		}
 	}
 	return { done, of };
+}
+
+// ---------------------------------------------------------------- findings
+
+export interface PlacedNote { note: ReviewNote; change: Change; row: number }
+
+export interface Placed {
+	/** Every finding in the tour once, where the tour points at its line if it does. In reading order. */
+	tour: PlacedNote[];
+	/** The same for All changes. */
+	files: PlacedNote[];
+	/** Not at any hunk of the tour. */
+	outside: ReviewNote[];
+}
+
+export function isOpen(note: ReviewNote): boolean {
+	return note.state === undefined || note.state === '' || note.state === 'open';
+}
+
+/** The last row of a hunk that a finding is about, or -1. */
+export function rowOfNote(change: Change, note: ReviewNote): number {
+	const { hunk } = change;
+	const old = note.side === 'old';
+	if (note.file !== hunk.file && !(old && note.file === hunk.previousFile)) {
+		return -1;
+	}
+	const rows = rowsFor(hunk);
+	for (let i = rows.length - 1; i >= 0; i--) {
+		const line = old ? rows[i].old : rows[i].new;
+		if (line !== undefined && line >= note.startLine && line <= note.endLine) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+export function placeNotes(review: Review, notes: ReviewNote[]): Placed {
+	const out: Placed = { tour: [], files: [], outside: [] };
+	const all = review.files.flatMap(f => f.changes);
+	const place = (changes: Change[], note: ReviewNote): PlacedNote | undefined => {
+		// Of a hunk the pull request no longer has, the line numbers mean nothing.
+		const found = changes.filter(c => !c.stale).map(change => ({ note, change, row: rowOfNote(change, note) })).filter(p => p.row !== -1);
+		return found.find(p => p.change.focus.has(p.row)) ?? found[0];
+	};
+	for (const note of notes) {
+		const inTour = place(review.changes, note);
+		const inFiles = place(all, note);
+		if (inTour) {
+			out.tour.push(inTour);
+		} else {
+			out.outside.push(note);
+		}
+		if (inFiles) {
+			out.files.push(inFiles);
+		}
+	}
+	const sort = (list: PlacedNote[], changes: Change[]) => {
+		const at = new Map(changes.map((c, i) => [c, i]));
+		list.sort((a, b) => at.get(a.change)! - at.get(b.change)! || a.row - b.row);
+	};
+	sort(out.tour, review.changes);
+	sort(out.files, all);
+	return out;
 }
 
 export function threadsFor(change: Change, threads: ReviewThread[]): Map<number, ReviewThread[]> {

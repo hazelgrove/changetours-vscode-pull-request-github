@@ -358,6 +358,33 @@ test('every hunk names its file, and goes on doing so while its code scrolls', c
 	}
 });
 
+test('findings stand at their lines, are counted, and have a key and actions', concurrently, async t => {
+	const notes = JSON.parse(example('design-first.notes.json'));
+	const page = await open(t, DESIGN, example(DESIGN));
+	await page.evaluate(list => window.mounted.update({ notes: window.withActions(list) }), notes);
+	assert.match(await page.locator('.ctr-meta').textContent(), /2 findings/);
+	const count = () => page.locator('.ctr-outline .ctr-notes').allTextContents();
+	assert.deepStrictEqual(await count(), ['', '1', '', '']);
+	await keys(page, 'f');
+	await settle(page);
+	const note = page.locator('.ctr-note:focus');
+	assert.match(await note.textContent(), /captures a free variable/);
+	const [line, box] = await note.evaluate(n => [n.previousElementSibling.querySelector('.ctr-l:last-child .ctr-n').dataset.n, n.getBoundingClientRect().toJSON()]);
+	assert.strictEqual(line, '24');
+	assert.ok(box.top > 60 && box.bottom < 900);
+	assert.match((await here(page)).text, /Substitution stops/);
+	// An answered one is a line, not in the count.
+	assert.ok(await page.locator('details.ctr-note').count() > 0);
+	await keys(page, 'f');
+	assert.match(await page.locator('.ctr-note:focus').textContent(), /manual still says.*docs\/types\.md, lines 40/);
+	await keys(page, 'F', 'F');
+	await page.locator('.ctr-row:not(.ctr-ending) .ctr-note button', { hasText: 'Fixed' }).click();
+	await page.locator('details.ctr-note', { hasText: 'bug, fixed' }).first().waitFor();
+	assert.deepStrictEqual(await count(), ['', '', '', '']);
+	await keys(page, 'a');
+	assert.ok(await page.locator('.ctr-file .ctr-note').count() >= 1);
+});
+
 test('without a way to render examples the program is shown', concurrently, async t => {
 	const page = await open(t, DESIGN, example(DESIGN), {
 		setup: p => p.evaluate(() => {

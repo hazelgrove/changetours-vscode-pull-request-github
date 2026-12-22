@@ -7,13 +7,14 @@ import { type ChangeContext, ChangeView, codeBlock, Drawer, LINE } from './chang
 import { type Draft, threadElement, writer } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
 import { captionOf, type Example, liveExample, parseInfo } from './example';
-import type { Appearance, Layout, MountedReview, ReviewData, ReviewHost, ReviewMemory, ReviewThread, SavedPosition, Side } from './host';
+import type { Appearance, Layout, MountedReview, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
-	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isTests, isViewed, leadOf, markSet, type Passage,
-	type Place, progressOf, type Review, savePlace, type Section,
+	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isTests, isViewed, leadOf, markSet, type Passage,
+	type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, savePlace, type Section,
 } from './model';
+import { noteElement } from './notes';
 import { plotData, type PlotFigure, plotFigure } from './plot';
 import { searchDialog } from './search';
 
@@ -67,6 +68,10 @@ export class Screen implements MountedReview {
 	private readonly opened = new Map<string, Set<number>>();
 	private readonly toggled = new Map<string, boolean>();
 	private readonly drafts = new Map<string, Draft>();
+	private notes: Placed;
+	/** The finding last gone to. */
+	private note?: PlacedNote;
+	private readonly outside = h('div', { class: 'ctr-outside' });
 	private readonly ctx: ChangeContext;
 	private readonly links: LinkActions;
 	private dialog?: HTMLDialogElement;
@@ -83,6 +88,7 @@ export class Screen implements MountedReview {
 	constructor(container: HTMLElement, private readonly host: ReviewHost, initial: ReviewData) {
 		this.data = { ...initial };
 		this.review = buildReview(this.data);
+		this.notes = placeNotes(this.review, this.data.notes ?? []);
 		this.viewed = markSet(initial.memory?.viewed ?? [], this.review);
 		this.layout = initial.memory?.layout ?? 'auto';
 		this.keysOn = initial.memory?.keys ?? true;
@@ -114,6 +120,10 @@ export class Screen implements MountedReview {
 			host, drawer: this.drawer, links: this.links, opened: this.opened,
 			get viewed() { return screen.viewed; },
 			threads: () => this.data.threads ?? [],
+			notesOn: change => (this.data.notes ?? []).flatMap(note => {
+				const row = change.stale ? -1 : rowOfNote(change, note);
+				return row === -1 ? [] : [{ note, row, home: this.placed().some(p => p.note === note && p.change === change) }];
+			}),
 			nameOf: file => this.review.names.get(file) ?? file,
 			unavailable: () => this.data.unavailable ?? {},
 			draftFor: c => this.drafts.get(this.draftKey(c)),
@@ -158,11 +168,14 @@ export class Screen implements MountedReview {
 		const redraw = rebuild || keys.some(k => (k === 'unavailable' || k === 'tourFile') && JSON.stringify(changes[k]) !== JSON.stringify(this.data[k]));
 		const saved = savePlace(this.review, this.place, this.offsetOfPlace());
 		const top = this.scroller.scrollTop;
+		const oldNotes = this.data.notes ?? [];
 		const file = this.review.files[this.file]?.file;
 		const edit = this.fileChange?.edit;
 		Object.assign(this.data, changes);
 		if (rebuild) {
 			this.review = buildReview(this.data);
+			this.notes = placeNotes(this.review, this.data.notes ?? []);
+			this.note = undefined;
 			this.viewed = markSet(this.viewed, this.review);
 			this.place = findPlace(this.review, saved) ?? { passage: 0 };
 			this.file = Math.max(0, this.review.files.findIndex(f => f.file === file));
@@ -170,6 +183,9 @@ export class Screen implements MountedReview {
 			this.history = [];
 		}
 		if (redraw) {
+			if (keys.includes('notes')) {
+				this.notes = placeNotes(this.review, this.data.notes ?? []);
+			}
 			this.draw();
 			if (this.view === 'tour') {
 				if (rebuild) {
@@ -181,8 +197,13 @@ export class Screen implements MountedReview {
 				this.scrollTo(top);
 			}
 			this.save();
-		} else if (keys.includes('threads')) {
-			this.setThreads(this.data.threads ?? []);
+		} else {
+			if (keys.includes('threads')) {
+				this.setThreads(this.data.threads ?? []);
+			}
+			if (keys.includes('notes')) {
+				this.setNotes(oldNotes);
+			}
 		}
 		if (keys.includes('appearance')) {
 			this.applyAppearance();
@@ -318,10 +339,15 @@ export class Screen implements MountedReview {
 		const removed = review.files.reduce((n, f) => n + f.removed, 0);
 		const where = doc.prOwner && doc.prRepo && doc.prNumber ? `${doc.prOwner}/${doc.prRepo}#${doc.prNumber}` : undefined;
 		const link = where && this.link(`https://github.com/${doc.prOwner}/${doc.prRepo}/pull/${doc.prNumber}`, where);
+		const found = h('span', {});
+		this.marks.push(() => {
+			const n = (this.data.notes ?? []).filter(isOpen).length;
+			found.replaceChildren(...n === 0 ? [] : [' \u00b7 ', h('button', { type: 'button', class: 'ctr-link', title: 'To the first one (f)', on: { click: () => this.moveNote(1) } }, plural(n, 'finding'))]);
+		});
 		out.push(h('section', { class: 'ctr-row ctr-opening' },
 			h('div', { class: 'ctr-text' },
 				h('h1', {}, doc.title),
-				review.changes.length > 0 && h('p', { class: 'ctr-dim ctr-meta' }, link, link && ' · ', `${plural(review.changes.length, 'change')} in ${plural(files, 'file')} · `, h('span', { class: 'ctr-plus' }, `+${added.toLocaleString('en')}`), ' ', h('span', { class: 'ctr-minus' }, `\u2212${removed.toLocaleString('en')}`)),
+				review.changes.length > 0 && h('p', { class: 'ctr-dim ctr-meta' }, link, link && ' · ', `${plural(review.changes.length, 'change')} in ${plural(files, 'file')} · `, h('span', { class: 'ctr-plus' }, `+${added.toLocaleString('en')}`), ' ', h('span', { class: 'ctr-minus' }, `\u2212${removed.toLocaleString('en')}`), found),
 				review.error && h('p', { class: 'ctr-error', role: 'alert' }, review.error),
 				this.notice(),
 				...intro.map(p => this.passageText(p, 'ctr-stop')),
@@ -496,6 +522,7 @@ export class Screen implements MountedReview {
 				line.append(next);
 			}
 		});
+		this.drawOutside();
 		const rows = leftOut.map(l => {
 			const { marker, count, files } = l;
 			const where = marker.startLine !== undefined && marker.endLine !== undefined && marker.endLine > 0 ? `, lines ${marker.startLine}\u2013${marker.endLine}` : '';
@@ -511,6 +538,7 @@ export class Screen implements MountedReview {
 			(rows.length > 0 || missing.length > 0) && h('h2', {}, 'Not in this tour'),
 			rows.length > 0 && h('ul', { class: 'ctr-left-out' }, ...rows),
 			missing.length > 0 && h('p', {}, `${plural(missing.length, 'change')} the tour says nothing about. `, h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing() } }, 'Show')),
+			this.outside,
 		));
 	}
 
@@ -528,10 +556,10 @@ export class Screen implements MountedReview {
 
 	private drawOutline(): void {
 		const items = this.review.sections.map(s => {
-			const count = h('span', { class: 'ctr-dim' });
-			const button = h('button', { type: 'button', class: `depth-${Math.min(s.depth, 3)}`, on: { click: () => { this.toggleOutline(false); this.jump(() => this.goToSection(s)); } } }, h('span', {}, s.titleText), count);
-			button.dataset.s = String(s.index);
 			const passages = allPassages(s);
+			const count = h('span', { class: 'ctr-dim' });
+			const button = h('button', { type: 'button', class: `depth-${Math.min(s.depth, 3)}`, on: { click: () => { this.toggleOutline(false); this.jump(() => this.goToSection(s)); } } }, h('span', {}, s.titleText), this.noteCount(p => !!p.change.passage && passages.includes(p.change.passage)), count);
+			button.dataset.s = String(s.index);
 			this.marks.push(() => {
 				const { done, of } = progressOf(passages, this.viewed);
 				count.textContent = of === 0 ? '' : done === of ? '✓' : done > 0 ? `${done}/${of}` : String(of);
@@ -544,6 +572,93 @@ export class Screen implements MountedReview {
 		start.dataset.s = '-1';
 		this.outline.setAttribute('aria-label', 'Outline');
 		this.outline.replaceChildren(h('ol', {}, h('li', {}, start), ...items));
+	}
+
+	// ------------------------------------------------------------ findings
+
+	private placed(): PlacedNote[] {
+		return this.view === 'tour' ? this.notes.tour : this.notes.files;
+	}
+
+	/** How many open findings there are, for the outline. */
+	private noteCount(here: (p: PlacedNote) => boolean): HTMLElement {
+		const el = h('span', { class: 'ctr-notes' });
+		this.marks.push(() => {
+			const n = this.placed().filter(p => isOpen(p.note) && here(p)).length;
+			el.replaceChildren(...n === 0 ? [] : [icon('note'), String(n)]);
+			el.title = n === 0 ? '' : plural(n, 'finding');
+		});
+		return el;
+	}
+
+	/** Findings at no hunk of the tour: nothing the host gives us may vanish. */
+	private drawOutside(): void {
+		const { outside } = this.notes;
+		this.outside.replaceChildren(...outside.length === 0 ? [] : [
+			h('h2', {}, 'Findings outside this tour'),
+			...outside.map(note => {
+				const lines = note.startLine === note.endLine ? `line ${note.endLine}` : `lines ${note.startLine}\u2013${note.endLine}`;
+				const at = this.notes.files.find(p => p.note === note);
+				const file = this.review.files.find(f => f.file === note.file);
+				const name = h('code', {}, note.file);
+				return noteElement(note, this.links, h('span', {}, at || file ? h('button', {
+					type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => at ? this.showInFiles(at.change, at.row) : this.showFile(file!)) }
+				}, name) : name, `, ${lines}`));
+			}),
+		]);
+	}
+
+	private setNotes(old: ReviewNote[]): void {
+		const before = this.offsetOfPlace();
+		const top = this.scroller.scrollTop;
+		const notes = this.data.notes ?? [];
+		this.notes = placeNotes(this.review, notes);
+		const files = new Set([...old, ...notes].filter(n => !(old.includes(n) && notes.includes(n))).map(n => n.file));
+		for (const [c, view] of this.views) {
+			if (files.has(c.hunk.file) || c.hunk.previousFile && files.has(c.hunk.previousFile)) {
+				view.render();
+			}
+		}
+		this.drawOutside();
+		this.refreshMarks();
+		this.scrollTo(this.view === 'tour' ? top + this.offsetOfPlace() - before : top);
+	}
+
+	private moveNote(by: 1 | -1): void {
+		const list = this.placed().filter(p => isOpen(p.note));
+		const all = this.view === 'tour' ? this.review.changes : this.review.files.flatMap(f => f.changes);
+		const change = this.view === 'tour' ? this.place.change : this.fileChange;
+		let next: PlacedNote | undefined;
+		const last = list.findIndex(p => p.note.id === this.note?.note.id);
+		if (last !== -1 && list[last].change === change) {
+			next = list[last + by];
+		} else {
+			// From wherever the reader is: the change here counts as ahead.
+			const at = change ? all.indexOf(change) : this.view === 'tour' ? all.findIndex(c => c.passage!.index >= this.place.passage) : 0;
+			const from = at === -1 ? all.length : at;
+			next = by === 1 ? list.find(p => all.indexOf(p.change) >= from) : [...list].reverse().find(p => all.indexOf(p.change) < from);
+		}
+		if (next) {
+			const go = next;
+			this.jump(() => {
+				if (this.view === 'tour') {
+					this.goTo({ passage: go.change.passage!.index, change: go.change }, { row: go.row, quiet: true });
+				} else {
+					this.showInFiles(go.change, go.row);
+				}
+				this.note = go;
+				const el = [...this.views.get(go.change)!.element.querySelectorAll<HTMLElement>('.ctr-note')].find(e => e.dataset.note === go.note.id);
+				el?.focus({ preventScroll: true });
+				this.announce(`Finding ${list.indexOf(go) + 1} of ${list.length}: ${go.note.headline}`);
+			});
+		} else if (by === 1 && this.view === 'tour' && this.notes.outside.some(isOpen)) {
+			this.jump(() => {
+				this.scroller.scrollTop += this.topOf(this.outside) - TOP;
+				this.outside.querySelector<HTMLElement>('.ctr-note:not(.is-closed)')?.focus({ preventScroll: true });
+			});
+		} else {
+			this.announce(list.length === 0 ? 'No findings' : by === 1 ? 'No more findings after this' : 'No findings before this');
+		}
 	}
 
 	// ------------------------------------------------------------ all changes
@@ -611,7 +726,7 @@ export class Screen implements MountedReview {
 			}
 			const marks = f.changes.flatMap(c => c.marks);
 			const count = h('span', { class: 'ctr-dim' });
-			const button = h('button', { type: 'button', title: f.file, on: { click: () => { this.toggleOutline(false); this.goToFile(i); } } }, h('span', {}, f.file.slice(slash)), count);
+			const button = h('button', { type: 'button', title: f.file, on: { click: () => { this.toggleOutline(false); this.goToFile(i); } } }, h('span', {}, f.file.slice(slash)), this.noteCount(p => f.changes.includes(p.change)), count);
 			button.dataset.f = String(i);
 			this.marks.push(() => {
 				const done = marks.length > 0 && marks.every(m => this.viewed.has(m));
@@ -1453,6 +1568,8 @@ export class Screen implements MountedReview {
 		mark: () => this.toggleMark(),
 		markSection: () => this.toggleSectionMark(),
 		nextUnviewed: () => this.nextUnviewed(),
+		nextNote: () => this.moveNote(1),
+		previousNote: () => this.moveNote(-1),
 		comment: () => this.comment(),
 		commentText: () => this.commentOnText(this.review.passages[this.place.passage]),
 		open: () => {

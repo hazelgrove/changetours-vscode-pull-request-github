@@ -313,6 +313,22 @@
 .ctr-live-hint { position: absolute; right: 8px; bottom: 8px; pointer-events: none; font-size: 12px; line-height: 22px; padding: 0 8px; border-radius: 5px; background: var(--ctr-bg); color: var(--ctr-text); border: 1px solid var(--ctr-line); opacity: 0; }
 .ctr-live-frame:not(.is-in):is(:hover, :focus-within) .ctr-live-hint { opacity: 1; }
 
+/* ---- findings ---- */
+.ctr-note { margin: 6px 8px 8px 48px; padding: 6px 0 6px 14px; box-shadow: inset 2px 0 var(--ctr-warn); font-size: 14px; line-height: 1.5; max-width: 76ch; }
+.ctr-note-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.ctr-note-head .ctr-icon { align-self: center; color: var(--ctr-warn); }
+.ctr-note .ctr-error:empty { display: none; }
+.ctr-note .ctr-prose { margin-top: 2px; }
+.ctr-note a.ctr-quiet { display: inline-block; border-radius: 5px; text-decoration: none; color: var(--ctr-dim); }
+.ctr-note.is-closed { box-shadow: inset 2px 0 var(--ctr-line); }
+.ctr-note.is-closed .ctr-note-head { color: var(--ctr-dim); cursor: pointer; list-style: none; }
+.ctr-note.is-closed .ctr-icon { color: inherit; }
+.ctr-note.is-closed strong { font-weight: 400; }
+.ctr .ctr-note:focus { outline: 2px solid var(--ctr-warn); outline-offset: 2px; border-radius: 2px; }
+.ctr-outside .ctr-note { margin: 0 0 16px; }
+.ctr-outline .ctr-notes { margin-left: auto; align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; color: var(--ctr-warn); font-size: 12px; }
+.ctr-notes .ctr-icon { width: 12px; height: 12px; }
+
 /* ---- all changes ---- */
 .ctr[data-view='files'] .ctr-page { padding-top: 12px; max-width: 1240px; }
 .ctr-file { padding-bottom: 28px; }
@@ -343,8 +359,8 @@
 .ctr.is-narrow .ctr-head .ctr-head-toggle { position: static; opacity: 1; margin-left: -6px; vertical-align: -4px; }
 .ctr.is-narrow { --ctr-gutter: 58px; }
 .ctr.is-narrow .ctr-n { width: 38px; padding-right: 6px; }
-.ctr.is-narrow :is(.ctr-thread, .ctr-writer) { margin-left: 8px; }
-.ctr.is-narrow .ctr-talk > * { margin-left: 0; }
+.ctr.is-narrow :is(.ctr-thread, .ctr-writer, .ctr-note) { margin-left: 8px; }
+.ctr.is-narrow :is(.ctr-talk > *, .ctr-outside > .ctr-note) { margin-left: 0; }
 @media (hover: none) {
 	.ctr-tools, .ctr-passage.is-here .ctr-on-text, .is-here .ctr-on-text { opacity: 1; }
 	.ctr-live-frame:not(.is-in) .ctr-live-hint { opacity: 1; }

@@ -42,6 +42,7 @@ const ICONS = {
 	columns: 'M2.5 3h11v10h-11zM7 3v10',
 	column: 'M4 3h8v10H4zM6 6h4M6 8.5h4',
 	chevron: 'm6 3.5 4.5 4.5L6 12.5',
+	note: 'M4 14V2.5M4 3h8l-2 3 2 3H4',
 	close: 'm4 4 8 8M12 4l-8 8',
 	unfold: 'm5 6 3-3 3 3M5 10l3 3 3-3',
 };

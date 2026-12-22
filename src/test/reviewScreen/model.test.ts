@@ -9,10 +9,10 @@
 import { default as assert } from 'assert';
 import { captionOf } from '../../../webviews/reviewScreen/example';
 import { tokenizeLine } from '../../../webviews/reviewScreen/highlight';
-import type { ReviewData } from '../../../webviews/reviewScreen/host';
+import type { ReviewData, ReviewNote } from '../../../webviews/reviewScreen/host';
 import { blockText, firstSentence, inlineText, parseBlocks, parseInline } from '../../../webviews/reviewScreen/markdown';
 import {
-	allPassages, buildReview, counterpart, findPlace, isViewed, markSet, parseRows, progressOf, type Review, savePlace, search, segments, threadsFor,
+	allPassages, buildReview, counterpart, findPlace, isViewed, markSet, parseRows, placeNotes, progressOf, type Review, savePlace, search, segments, threadsFor,
 } from '../../../webviews/reviewScreen/model';
 import { plotData } from '../../../webviews/reviewScreen/plot';
 
@@ -192,6 +192,23 @@ describe('Review screen', function () {
 		it('leaves it alone when the same edit is there twice', function () {
 			const r = review(hunk('a.ts', EDIT), { pullRequest: { files: [{ file: 'a.ts', patch: `${now}\n${MOVED.join('\n').replace(/25/, '60')}` }] } });
 			assert.strictEqual(r.changes[0].hunk.startLine, 10);
+		});
+	});
+
+	describe('findings', function () {
+		const note = (id: string, file: string, startLine: number, endLine = startLine, more: Partial<ReviewNote> = {}): ReviewNote => ({ id, kind: 'bug', headline: id, file, startLine, endLine, ...more });
+		const r = review([...hunk('a.ts', fresh(40), ' highlights=new:2-3'), 'Then.', '', ...hunk('a.ts', fresh(40), ' highlights=new:30-31'), ...hunk('b.ts', EDIT)]);
+
+		it('stand once, where the tour points at their line, in reading order', function () {
+			const placed = placeNotes(r, [note('old', 'b.ts', 11, 11, { side: 'old' }), note('late', 'a.ts', 30), note('plain', 'a.ts', 20), note('none', 'a.ts', 99), note('range', 'a.ts', 35, 70)]);
+			assert.deepStrictEqual(placed.tour.map(p => [p.note.id, p.change.index, p.row]), [['plain', 0, 19], ['range', 0, 39], ['late', 1, 29], ['old', 2, 1]]);
+			assert.deepStrictEqual(placed.outside.map(n => n.id), ['none']);
+		});
+
+		it('are not put at the line numbers of a hunk that is no longer there', function () {
+			const pullRequest = { files: [{ file: 'b.ts', patch: ['@@ -10,3 +10,3 @@', ' before', '-old', '+newer', ' after'].join('\n') }] };
+			const placed = placeNotes(review(hunk('b.ts', EDIT), { pullRequest }), [note('x', 'b.ts', 11)]);
+			assert.deepStrictEqual([placed.tour.length, placed.files.length, placed.outside.length], [0, 1, 1]);
 		});
 	});
 

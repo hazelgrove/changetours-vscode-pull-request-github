@@ -69,6 +69,31 @@ export interface ReviewThread {
 	comments: ReviewComment[];
 }
 
+/** Something found in the code by a tool or an earlier review, shown at its lines. */
+export interface ReviewNote {
+	id: string;
+	/** A word or two, e.g. `bug` or `question`. */
+	kind: string;
+	headline: string;
+	/** Markdown. */
+	body?: string;
+	file: string;
+	/** Default: `new`. */
+	side?: Side;
+	startLine: number;
+	endLine: number;
+	/** Absent or `open`: counted, and shown in full. Any other word, e.g. `fixed`: folded, with that word. */
+	state?: string;
+	url?: string;
+	actions?: NoteAction[];
+}
+
+export interface NoteAction {
+	label: string;
+	/** While a promise is pending the action is disabled; when it is rejected, its message is shown. */
+	run(): void | Promise<unknown>;
+}
+
 export type Appearance = 'light' | 'dark';
 
 export interface ExampleOptions {
@@ -122,6 +147,8 @@ export interface ReviewData {
 	 */
 	pullRequest?: { headSha?: string; files: PullRequestFile[] };
 	threads?: ReviewThread[];
+	/** Findings. Line numbers are those of the pull request as it is now. */
+	notes?: ReviewNote[];
 	memory?: ReviewMemory;
 	/** Repository path of the tour itself; with it, paragraphs can be commented on. */
 	tourFile?: string;

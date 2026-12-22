@@ -14,7 +14,7 @@ const http = require('http');
 const path = require('path');
 
 const root = path.join(__dirname, '..', '..');
-const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.md': 'text/plain' };
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.md': 'text/plain', '.json': 'application/json' };
 
 function serve(port, page = path.join(root, 'dist', 'review-screen')) {
 	const page_ = path.resolve(page);

@@ -5,10 +5,11 @@
 
 import { composer, type Draft, threadElement } from './comments';
 import { h, icon, plural } from './dom';
-import type { ReviewHost, ReviewThread, Side } from './host';
+import type { ReviewHost, ReviewNote, ReviewThread, Side } from './host';
 import { languageOf, splitTokens, startState, type Token, tokenizeLine } from './highlight';
 import { type LinkActions, parseInline, renderInline } from './markdown';
-import { type Change, isViewed, type Row, rowsFor, segments, threadsFor } from './model';
+import { type Change, isOpen, isViewed, type Row, rowsFor, segments, threadsFor } from './model';
+import { noteElement } from './notes';
 
 /** Height of a line of code; the same in review.css. */
 export const LINE = 20;
@@ -73,6 +74,8 @@ export interface ChangeContext {
 	links: LinkActions;
 	viewed: ReadonlySet<string>;
 	threads(): ReviewThread[];
+	/** Findings with a row in this change; `home` where it is counted. */
+	notesOn(change: Change): { note: ReviewNote; row: number; home: boolean }[];
 	/** The short name of a file. */
 	nameOf(file: string): string;
 	unavailable(): { comments?: string; files?: string };
@@ -245,7 +248,7 @@ export class ChangeView {
 
 	private keep(threads: Map<number, ReviewThread[]>): number[] {
 		const draft = this.ctx.draftFor(this.change);
-		const out = [...threads.keys()];
+		const out = [...threads.keys(), ...this.ctx.notesOn(this.change).filter(n => n.home && isOpen(n.note)).map(n => n.row)];
 		if (draft) {
 			out.push(this.rowOf(draft.side, draft.endLine));
 		}
@@ -262,6 +265,10 @@ export class ChangeView {
 		this.chunks = [];
 		const { change, rows } = this;
 		const threads = threadsFor(change, this.ctx.threads());
+		const notes = new Map<number, ReviewNote[]>();
+		for (const { note, row } of this.ctx.notesOn(change)) {
+			notes.set(row, [...notes.get(row) ?? [], note]);
+		}
 		const draft = this.ctx.draftFor(change);
 		const draftRow = draft ? Math.max(0, this.rowOf(draft.side, draft.endLine)) : -1;
 		const parts = segments(rows, change.focus, this.keep(threads), this.opened);
@@ -307,11 +314,13 @@ export class ChangeView {
 			let from = part.from;
 			for (let i = part.from; i < part.to; i++) {
 				const here = threads.get(i) ?? [];
-				if (here.length === 0 && i !== draftRow) {
+				const found = notes.get(i) ?? [];
+				if (here.length === 0 && found.length === 0 && i !== draftRow) {
 					continue;
 				}
 				chunk(rows, from, i + 1, true);
 				from = i + 1;
+				found.forEach(n => breakRun(noteElement(n, this.ctx.links)));
 				here.forEach(t => breakRun(threadElement(t, this.ctx)));
 				if (i === draftRow) {
 					breakRun(composer(change, draft!, this.ctx));

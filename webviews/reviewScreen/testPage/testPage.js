@@ -5,7 +5,7 @@
 
 // A page around the review screen that keeps everything in memory (and what
 // the reviewer did, per tour, in localStorage). Open a tour with the button,
-// by dropping it, or with `?tour=<url>`.
+// by dropping it, or with `?tour=<url>`. `&notes=<url>` adds findings.
 /* global ChangeTourReview */
 (() => {
 	const query = new URLSearchParams(location.search);
@@ -74,6 +74,20 @@
 	}
 	window.openTour = open;
 
+	/** What a page might let the reader do with a finding; here it only changes the state. */
+	let notes = [];
+	const withActions = window.withActions = list => notes = list.map(n => ({
+		...n,
+		actions: n.state && n.state !== 'open'
+			? [{ label: 'Open again', run: () => setState(n.id, undefined) }]
+			: [{ label: 'Fixed', run: () => setState(n.id, 'fixed') }, { label: 'Dismiss', run: () => setState(n.id, 'dismissed') }],
+	}));
+	const setState = async (id, state) => {
+		log.push(['setState', id, state]);
+		await wait(150);
+		mounted.update({ notes: withActions(notes.map(n => n.id === id ? { ...n, state } : n)) });
+	};
+
 	const read = async file => file && open(file.name, await file.text());
 	document.getElementById('file').addEventListener('change', e => read(e.target.files[0]));
 	document.addEventListener('dragover', e => e.preventDefault());
@@ -81,7 +95,7 @@
 	const url = query.get('tour');
 	if (url) {
 		fetch(url).then(r => r.ok ? r.text() : Promise.reject(new Error(`${r.status} for ${url}`)))
-			.then(text => open(url.split('/').pop(), text))
+			.then(async text => open(url.split('/').pop(), text, query.has('notes') ? { notes: withActions(await (await fetch(query.get('notes'))).json()) } : {}))
 			.catch(e => { document.getElementById('problem').textContent = e.message; });
 	}
 })();

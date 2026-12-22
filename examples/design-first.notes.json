@@ -1,0 +1,16 @@
+[
+	{
+		"id": "capture", "kind": "bug", "headline": "`subst` captures a free variable of `by`",
+		"body": "`subst(\"x\", Var(\"y\"), TypFun(\"y\", Var(\"x\")))` gives `TypFun(\"y\", Var(\"y\"))`: the `y` that was free is now bound. Rename the binder when `by` mentions it.",
+		"file": "src/language/statics/Typ.re", "side": "new", "startLine": 24, "endLine": 24, "url": "https://example.org/findings/capture"
+	},
+	{
+		"id": "comment", "kind": "question", "headline": "Should `Ap` take a list of arguments?",
+		"file": "src/language/statics/Typ.re", "side": "new", "startLine": 15, "endLine": 15, "state": "answered",
+		"body": "One argument is enough for now; several come with currying."
+	},
+	{
+		"id": "docs", "kind": "gap", "headline": "The manual still says that a type takes no arguments",
+		"body": "See the section on sums.", "file": "docs/types.md", "side": "new", "startLine": 40, "endLine": 42
+	}
+]

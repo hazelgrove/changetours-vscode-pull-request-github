@@ -20,6 +20,8 @@ export const KEYS: { keys: string[]; show: string; action: string; text: string;
 	{ keys: ['m'], show: 'm', action: 'mark', text: 'Mark viewed or not, and stay', group: 'Review' },
 	{ keys: ['V'], show: 'V', action: 'markSection', text: 'Mark the whole section (or file)', group: 'Review' },
 	{ keys: ['u'], show: 'u', action: 'nextUnviewed', text: 'Next change not viewed', group: 'Review' },
+	{ keys: ['f'], show: 'f', action: 'nextNote', text: 'Next finding', group: 'Review' },
+	{ keys: ['F'], show: 'F', action: 'previousNote', text: 'Previous finding', group: 'Review' },
 	{ keys: ['c'], show: 'c', action: 'comment', text: 'Comment on this code, or on the lines selected in it', group: 'Review' },
 	{ keys: ['C'], show: 'C', action: 'commentText', text: 'Comment on this paragraph', group: 'Review' },
 	{ keys: ['e'], show: 'e', action: 'folds', text: 'Open or fold the other lines', group: 'Look' },
