@@ -43,6 +43,8 @@ export type Block = (
 	endLine: number;
 };
 
+/** Four spaces, or a tab after fewer, make a line code where no paragraph goes on. */
+const INDENT = /^(?: {4}| {0,3}\t)/;
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const BULLET = /^( {0,3})([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
 const RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
@@ -104,6 +106,17 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 		const at = () => ({ line: base + from, endLine: base + i - 1 });
 		if (line.trim() === '') {
 			i++;
+			continue;
+		}
+
+		if (INDENT.test(line)) {
+			while (i < lines.length && (lines[i].trim() === '' || INDENT.test(lines[i]))) {
+				i++;
+			}
+			while (lines[i - 1].trim() === '') {
+				i--;
+			}
+			out.push({ t: 'code', info: '', text: lines.slice(from, i).map(l => l.replace(INDENT, '')).join('\n'), ...at() });
 			continue;
 		}
 

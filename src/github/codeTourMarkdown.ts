@@ -1064,7 +1064,8 @@ export function parseCodeTourMarkdown(text: string): CodeTourDocument {
 			currentContainer().push({
 				type: 'text',
 				id: genId(),
-				content: content.trim(),
+				// Not the spaces before the first line: four of them make it code.
+				content: content.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd(),
 				sourceStartLine: pendingTextStartLine,
 				sourceEndLine: pendingTextEndLine,
 			});

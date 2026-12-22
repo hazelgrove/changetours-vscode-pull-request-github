@@ -248,6 +248,22 @@ describe('Review screen', function () {
 	});
 
 	describe('Markdown', function () {
+		it('shows indented lines as code, as they are', function () {
+			const shape = (text: string) => parseBlocks(text).map(b => b.t === 'code' ? [b.t, b.text] : [b.t, blockText(b)]);
+			assert.deepStrictEqual(shape('Two types:\n\n    type t =\n      | A\n\n    type u = t\n\n\nAnd so on.'), [['para', 'Two types:'], ['code', 'type t =\n  | A\n\ntype u = t'], ['para', 'And so on.']]);
+			assert.deepStrictEqual(shape('\ta\n\t\tb'), [['code', 'a\n\tb']]);
+			// Without an empty line before it, it goes on with the paragraph.
+			assert.deepStrictEqual(shape('One\n    two'), [['para', 'One two']]);
+			const [list] = parseBlocks('- item\n\n      code\n        more\n\n  text');
+			assert.deepStrictEqual(list.t === 'list' && list.items[0].blocks.map(b => b.t === 'code' ? b.text : b.t), ['para', 'code\n  more', 'para']);
+			assert.deepStrictEqual(parseBlocks('> quote\n>\n>     code').flatMap(b => b.t === 'quote' ? b.blocks.map(x => x.t) : []), ['para', 'code']);
+		});
+
+		it('also where a text of the tour begins with it', function () {
+			const r = review(['    type t = int', '    type u = t', '', 'After.']);
+			assert.deepStrictEqual(r.passages.flatMap(p => p.asides.map(a => a.block.t === 'code' && a.block.text)), ['type t = int\ntype u = t']);
+		});
+
 		it('drops HTML tags and keeps their text', function () {
 			assert.deepStrictEqual(parseInline('a <script>x</script> b <img src=x onerror=y>'), [{ t: 'text', text: 'a x b ' }]);
 		});
