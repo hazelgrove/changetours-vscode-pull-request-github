@@ -19,7 +19,7 @@ The element needs a height of its own. The screen scrolls inside it.
 
 | Function | For |
 |---|---|
-| `remember(memory)` | Store this JSON value and give it back as `memory` next time. It holds the viewed marks and the position. |
+| `remember(memory)` | Store this JSON value and give it back as `memory` next time. It holds the viewed marks, how each was set (`by`: `'reading'` or `'hand'`), what was read of the rest, and the position. |
 | `openFile({ file, previousFile, side, startLine, endLine, patch })` | Open a file at some lines. |
 | `loadLines({ file, side, startLine, endLine })` | Promise of these lines, for "Show lines around". Fewer lines mean the file ends. |
 | `postComment({ file, side, startLine, endLine, body })` | Promise of the new thread. Reject to say why not; the text is kept. |
@@ -27,6 +27,8 @@ The element needs a height of its own. The screen scrolls inside it.
 | `openLink(url)` | Without it, links open in a new tab. |
 | `refresh()` | Look for a newer state of the pull request, then call `update`. |
 | `renderExample(element, program, options)` | Show a block marked `live`; returns `{ update, unmount }`. |
+| `feedback(feedback)` | The reader says that a paragraph, hunk or example wasted their attention, or that something is missing. See below. |
+| `record(events)` | Keep a record of reading. See below. |
 
 **The data** (third argument, and `update`):
 
@@ -38,6 +40,7 @@ The element needs a height of its own. The screen scrolls inside it.
 - `tourFile`: path of the tour in the repository. With it, paragraphs can be commented on.
 - `unavailable`: `{ comments, files }`, a sentence each, when something cannot be done right now.
 - `appearance`: `'light'` or `'dark'`. Default: what the browser says.
+- `reading`: other numbers for the marks set by reading, or `false` for none. Only for `mount`.
 
 **Findings** stand under their last line, and are counted in the outline; `f` goes to the next one. Line numbers are those of the pull request as it is now, so pass `pullRequest` too: then a hunk that only moved since the tour was written is shown where it is now.
 
@@ -45,6 +48,19 @@ The element needs a height of its own. The screen scrolls inside it.
 - `state`: leave it out, or say `'open'`, and the finding is counted and shown in full. Any other word (`'fixed'`, `'dismissed'`) folds it to one line with that word.
 - `actions`: `[{ label, run }]`, a button each. When `run` returns a promise, the button waits for it; reject to say why it failed. To show the result, call `update({ notes })` with the whole new list.
 - A finding on lines no hunk of the tour shows is listed at the end of the tour, and `f` goes there too.
+
+**Marks set by reading.** A hunk is marked viewed when all its changed lines were on the screen long enough; text without code, when its words were. The unread lines on the screen share the time: 250 ms for a new line, 100 for a removed one, 80 for a word, together at least 1.5 seconds and at most 8. Time counts while the page is visible and has the focus, with a key, pointer or scroll in the last 30 seconds, and not while the page moves faster than 600 pixels a second. The reasons for the numbers are in `reading.ts`; `reading: { line: 400 }` changes one. Folded lines were not seen: such a hunk stays open and says "24 of 96 lines". A box cleared by hand stays clear, and `z` takes the latest automatic marks back.
+
+**Feedback** is `{ id, kind, about, sections, paragraph, source, file, startLine, endLine, program, text, withdrawn, headSha }`. `kind` is `'wasted'` (key `x`) or `'missing'` (`X`); `about` is `'paragraph'`, `'hunk'` or `'example'`. It comes at once. When the reader adds a line of text or takes it back, it comes again with the same `id`: the last one counts.
+
+**The record** is a plain list of events, `{ type, time, … }`, with `time` in milliseconds since `open`, from a clock that never jumps. `open` has the time of day and a `format`, now 1.
+
+- `view`: what was in view from `from` to `time`, with somebody there: hunks as `file:line` with the lines of their diff, counted from 1, and paragraphs and examples by id.
+- `move` (`how`, `to`), `mark` (`on`, `by`, `marks`), `fold`, `comment` (`started`, `posted` or `given up`), `feedback`, `close`.
+
+No text that was typed is in it, and nothing about the reader. Events come every five seconds, at most 100 at once, and when the page is hidden or closed. For that last batch, send with `fetch(url, { method: 'POST', body, keepalive: true })`: it arrives even when the page is gone, up to 64 kB. A phone may close a hidden page without another word, so a record can end without `close`. When the promise of `record` is rejected, the same events come again with the next batch. Sort by `time`: batches may overtake each other. Without `record` nothing is recorded.
+
+**A server for the test page** is beside it: `node serve.mjs [--host 127.0.0.1] [--port 8123] [--log DIR]`. With `--log` it appends events and feedback (as `said`) to one file of JSON lines for each time a tour is opened, and gives the marks back to a browser that has none. It has no accounts: everybody who can reach it shares the marks.
 
 The types, with every detail, are in `host.ts`. From OCaml, a JavaScript object with these fields is enough: leave out what you do not have, and return ordinary promises.
 
