@@ -24,6 +24,7 @@ export interface CommentContext {
 	links: LinkActions;
 	unavailable(): { comments?: string };
 	replied(thread: ReviewThread): void;
+	commented(state: 'started' | 'posted' | 'given up', on: string): void;
 }
 
 interface ComposerContext extends CommentContext {
@@ -47,14 +48,17 @@ export function threadElement(thread: ReviewThread, ctx: CommentContext): HTMLEl
 	const comments = thread.comments.map(c => comment(c, ctx.links));
 	const reply = h('button', { type: 'button', class: 'ctr-quiet', disabled: !!off, title: off }, 'Reply');
 	const foot = h('div', { class: 'ctr-thread-foot' }, ctx.host.reply && reply);
+	const on = `${thread.file}:${thread.endLine}`;
 	reply.addEventListener('click', () => {
+		ctx.commented('started', on);
 		const form = writer({
 			label: 'Reply', submit: 'Reply', body: '',
 			send: async body => {
 				thread.comments.push(await ctx.host.reply!(thread, body));
+				ctx.commented('posted', on);
 				ctx.replied(thread);
 			},
-			cancel: () => form.replaceWith(foot),
+			cancel: () => { ctx.commented('given up', on); form.replaceWith(foot); },
 		});
 		foot.replaceWith(form);
 		form.querySelector('textarea')!.focus();
@@ -143,10 +147,11 @@ export function composer(change: Change, draft: Draft, ctx: ComposerContext): HT
 				previousFile: hunk.previousFile, side: draft.side, startLine: draft.startLine, endLine: draft.endLine, body,
 			};
 			const thread = await ctx.host.postComment!(target);
+			ctx.commented('posted', `${target.file}:${target.endLine}`);
 			ctx.setDraft(change, undefined);
 			ctx.posted(thread);
 		},
-		cancel: () => ctx.setDraft(change, undefined),
+		cancel: () => { ctx.commented('given up', `${hunk.file}:${draft.endLine}`); ctx.setDraft(change, undefined); },
 	});
 	if (draft.focus) {
 		draft.focus = false;

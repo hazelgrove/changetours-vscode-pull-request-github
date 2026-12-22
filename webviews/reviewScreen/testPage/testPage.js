@@ -18,6 +18,7 @@
 
 	const makeHost = name => ({
 		...(query.has('record') ? {
+			record: events => { log.push(['record', events]); },
 			feedback: feedback => { log.push(['feedback', feedback]); return wait(50); },
 		} : {}),
 		openFile: t => { log.push(['openFile', t]); },

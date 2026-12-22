@@ -513,6 +513,7 @@ const hunk = (file, count, marks) => ['<details open>', `<summary><code>${file}<
 const SMALL = ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('a.ml', 3), ...hunk('b.ml', 4), '## Two', '', 'Second.', '', ...hunk('long.ml', 55), '## Three', '', 'Only words here, and a few more of them.', '', '## Four', '', 'Last.', '', ...hunk('z.ml', 2)].join('\n');
 const checked = page => page.evaluate(() => [...document.querySelectorAll('.ctr-change')].filter(c => c.querySelector('input').checked).map(c => c.querySelector('.ctr-name').textContent));
 const remembered = page => page.waitForTimeout(450).then(() => page.evaluate(() => window.hostLog.filter(([what]) => what === 'remember').pop()?.[1]));
+const recorded = page => page.evaluate(() => window.hostLog.filter(([what]) => what === 'record').flatMap(([, events]) => events));
 
 test('what stood in view long enough is checked off, and nothing moves', concurrently, async t => {
 	const page = await open(t, 'reading', SMALL, { more: { reading: QUICK } });
@@ -572,6 +573,16 @@ test('a hunk with folded lines stays open and says how much was seen', concurren
 	assert.deepStrictEqual(await checked(page), ['big.ml']);
 });
 
+test('what is folded away or replaced is not in view', concurrently, async t => {
+	const page = await open(t, 'gone', SMALL, { query: '&record', more: { reading: { ...QUICK, floor: 60000, ceiling: 60000 } } });
+	await page.waitForTimeout(700);
+	const seen = () => page.evaluate(() => window.mounted.watcher.view.map(v => v.target.name));
+	assert.ok((await seen()).includes('a.ml:1'));
+	await page.locator('.ctr-head-toggle').first().click();
+	assert.deepStrictEqual(await page.evaluate(() => { window.mounted.watcher.look(); return window.mounted.watcher.view.map(v => v.target.name).filter(n => n.includes('.ml') && !n.startsWith('long')); }), []);
+	assert.deepStrictEqual(await page.evaluate(text => { window.mounted.update({ tour: text }); return window.mounted.watcher.view.length; }, SMALL.replace('First.', 'First of all.')), 0);
+});
+
 test('time counts only while somebody is there to read', concurrently, async t => {
 	const page = await open(t, 'away', SMALL, {
 		more: { reading: { ...QUICK, idle: 2500 } },
@@ -620,6 +631,50 @@ test('one key takes the latest automatic marks back; what was cleared stays clea
 	await page.evaluate(([text, reading]) => window.openTour('undo', text, { reading }), [SMALL, QUICK]);
 	await page.waitForTimeout(1300);
 	assert.deepStrictEqual(await checked(page), []);
+});
+
+test('a host that asks for it gets a record of reading', concurrently, async t => {
+	const page = await open(t, 'record', SMALL, { query: '&record', more: { reading: QUICK } });
+	await keys(page, 'J');
+	await page.waitForTimeout(1300);
+	await keys(page, 'j', 'c');
+	await page.keyboard.type('secret words');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-thread').waitFor();
+	await keys(page, 'z', 'x', '/');
+	await page.keyboard.type('let long');
+	await page.locator('.ctr-hit').first().waitFor();
+	await keys(page, 'Enter');
+	await page.locator('.ctr-head-toggle').first().click();
+	const before = (await recorded(page)).length;
+	await page.evaluate(() => {
+		Object.defineProperty(document, 'visibilityState', { get: () => 'hidden' });
+		document.dispatchEvent(new Event('visibilitychange'));
+	});
+	assert.ok((await recorded(page)).length > before, 'handed over when the page is hidden');
+	await page.evaluate(() => window.mounted.unmount());
+	const events = await recorded(page);
+	assert.ok(!JSON.stringify(events).includes('secret') && !JSON.stringify(events).includes('let long'));
+	assert.deepStrictEqual([events[0].type, events[0].format, events[events.length - 1].type], ['open', 1, 'close']);
+	assert.ok(Math.abs(Date.parse(events[0].start) - Date.now()) < 60000);
+	const of = type => events.filter(e => e.type === type);
+	const views = of('view');
+	views.forEach((v, i) => assert.ok(v.from < v.time && (i === 0 || v.from >= views[i - 1].time), JSON.stringify(v)));
+	const stay = views.filter(v => v.hunks.some(h => h.hunk === 'b.ml:1' && h.lines === '1-4')).reduce((ms, v) => ms + v.time - v.from, 0);
+	assert.ok(stay > 1000, `${stay}`);
+	assert.deepStrictEqual(of('mark').map(m => [m.on, m.by, m.marks.length]).slice(0, 1), [[true, 'reading', 2]]);
+	assert.ok(of('mark').some(m => !m.on && m.by === 'undo'));
+	assert.deepStrictEqual(of('comment').map(c => c.state), ['started', 'posted']);
+	assert.deepStrictEqual(of('feedback').map(f => f.kind), ['wasted']);
+	assert.deepStrictEqual(of('fold').map(f => [f.what, f.open]), [['One', false]]);
+	assert.deepStrictEqual(of('move').map(m => m.how), ['key', 'key', 'search']);
+	// Nobody asked: nothing is recorded, and there is nothing to say it to.
+	const quiet = await open(t, 'no record', SMALL, { more: { reading: QUICK } });
+	await keys(quiet, 'J', 'x', '?');
+	assert.strictEqual(await quiet.locator('.ctr-strip').isVisible(), false);
+	assert.strictEqual(await quiet.locator('.ctr-keys').getByText('wasted').count(), 0);
+	assert.strictEqual(await quiet.locator('.ctr-more').count(), 0);
+	assert.deepStrictEqual(await recorded(quiet), []);
 });
 
 test('one key says that something wasted attention or was missing', concurrently, async t => {

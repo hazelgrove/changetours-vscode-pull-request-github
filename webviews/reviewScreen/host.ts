@@ -29,6 +29,8 @@ export interface ReviewHost {
 	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
 	/** The reader says that something wasted their attention or was missing. For whoever writes the next version. */
 	feedback?(feedback: Feedback): void | Promise<unknown>;
+	/** Keep these events: what was in view and when, and what the reader did. Without it nothing is recorded. */
+	record?(events: ReadingEvent[]): void | Promise<unknown>;
 }
 
 export interface Feedback {
@@ -57,6 +59,20 @@ export interface Feedback {
 
 /** `hand`: a click or a key. `reading`: it was in view long enough. */
 export type MarkedBy = 'reading' | 'hand';
+
+/** `time` is in milliseconds since `open`, from a clock that never jumps. Hunks are named `file:line`, paragraphs by an id. */
+export type ReadingEvent = { time: number } & (
+	/** `start` is the time of day; `rules` those of `reading`. */
+	| { type: 'open'; format: 1; start: string; title: string; headSha?: string; rules: ReadingRules | false }
+	/** In view since `from`, with somebody there. `lines` counts the lines of the hunk's diff from 1. */
+	| { type: 'view'; from: number; hunks: { hunk: string; lines: string }[]; paragraphs: string[]; examples: string[] }
+	| { type: 'move'; how: 'key' | 'click' | 'outline' | 'link' | 'search' | 'back'; key?: string; to: string }
+	| { type: 'mark'; on: boolean; by: MarkedBy | 'undo'; marks: string[] }
+	| { type: 'fold'; what: string; open: boolean }
+	| { type: 'comment'; state: 'started' | 'posted' | 'given up'; on: string }
+	| { type: 'feedback'; id: string; kind: Feedback['kind']; on?: string; withdrawn?: boolean }
+	| { type: 'close' }
+);
 
 /** When something counts as read. In milliseconds, but for `fast`. The defaults and their reasons are in `reading.ts`. */
 export interface ReadingRules {

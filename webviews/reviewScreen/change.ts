@@ -88,6 +88,7 @@ export interface ChangeContext {
 	replied(thread: ReviewThread): void;
 	setViewed(changes: Change[], on: boolean): void;
 	openFile(change: Change, row?: number): void;
+	commented(state: 'started' | 'posted' | 'given up', on: string): void;
 	/** Its lines were folded or opened. */
 	folded(change: Change, open: boolean): void;
 	/** How much of a change was read, while it is not viewed. */

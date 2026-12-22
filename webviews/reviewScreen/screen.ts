@@ -8,7 +8,7 @@ import { type Draft, threadElement, writer } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
 import { captionOf, type Example, liveExample, parseInfo } from './example';
 import { feedbackButton, FeedbackStrip, Strip } from './feedback';
-import type { Appearance, Feedback, Layout, MarkedBy, MountedReview, ReadingRules, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
+import type { Appearance, Feedback, Layout, MarkedBy, MountedReview, ReadingEvent, ReadingRules, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
@@ -17,7 +17,8 @@ import {
 } from './model';
 import { noteElement } from './notes';
 import { plotData, type PlotFigure, plotFigure } from './plot';
-import { partsOf, READING, Reading, type Thing } from './reading';
+import { partsOf, READING, Reading, showRanges, type Thing } from './reading';
+import { Recorder } from './record';
 import { searchDialog } from './search';
 import { type Target, Watcher } from './watch';
 
@@ -33,6 +34,11 @@ type View = 'tour' | 'files';
 
 /** An element the reading position can be at. */
 interface Stop { el: HTMLElement; passage: Passage }
+
+type Move = Extract<ReadingEvent, { type: 'move' }>['how'];
+
+/** Keys that go somewhere. */
+const MOVES = new Set(['nextPassage', 'previousPassage', 'nextSection', 'previousSection', 'nextChange', 'previousChange', 'viewed', 'nextUnviewed', 'nextNote', 'previousNote', 'tests', 'files', 'start', 'end', 'back']);
 
 export class Screen implements MountedReview {
 	private readonly root: HTMLElement;
@@ -61,8 +67,11 @@ export class Screen implements MountedReview {
 	private readonly rules: ReadingRules;
 	private readonly reading?: Reading;
 	private readonly watcher?: Watcher;
+	private readonly recorder?: Recorder;
 	private readonly strip = new Strip();
 	private readonly feedback?: FeedbackStrip;
+	/** A key is being dealt with; it is the reason of whatever moves. */
+	private inKey = false;
 	private layout: Layout;
 	private keysOn: boolean;
 	private view: View = 'tour';
@@ -112,8 +121,17 @@ export class Screen implements MountedReview {
 			this.reading = new Reading(this.rules);
 			this.reading.restore(memory?.read ?? {});
 		}
+		if (host.record) {
+			this.recorder = new Recorder(events => host.record!(events));
+			this.recorder.add({ type: 'open', format: 1, start: new Date().toISOString(), title: this.review.doc.title, headSha: this.headSha(), rules: this.reading ? this.rules : false });
+		}
 		if (host.feedback) {
-			this.feedback = new FeedbackStrip(this.strip, f => host.feedback!(f), () => this.scroller.focus({ preventScroll: true }));
+			this.feedback = new FeedbackStrip(this.strip, f => {
+				if (f.withdrawn) {
+					this.recorder?.add({ type: 'feedback', id: f.id, kind: f.kind, withdrawn: true });
+				}
+				return host.feedback!(f);
+			}, () => this.scroller.focus({ preventScroll: true }));
 		}
 		this.layout = initial.memory?.layout ?? 'auto';
 		this.keysOn = initial.memory?.keys ?? true;
@@ -157,14 +175,26 @@ export class Screen implements MountedReview {
 			replied: () => this.setThreads([...this.data.threads ?? []]),
 			setViewed: (changes, on) => this.setViewed(changes.flatMap(c => c.marks), on),
 			openFile: (c, row) => this.openFile(c, row),
-			folded: () => this.watcher?.look(),
+			folded: (c, open) => {
+				this.recorder?.add({ type: 'fold', what: this.nameOf(c), open });
+				this.watcher?.look();
+			},
 			readOf: c => this.reading && { read: this.reading.count(c.marks.join()), of: c.added + c.removed },
+			commented: (state, on) => this.recorder?.add({ type: 'comment', state, on }),
 			feedbackButton: c => this.feedback && feedbackButton(() => this.root, kind => this.give(kind, { change: c })),
 		};
-		if (this.reading) {
+		if (this.reading || this.recorder) {
 			this.watcher = new Watcher(this.scroller, this.rules, this.reading, {
 				covered: () => !!this.dialog?.open || this.root.classList.contains('show-outline'),
 				read: things => this.readMore(things),
+				viewed: this.recorder && ((view, from, to) => {
+					const names = (kind: Target['kind']) => [...new Set(view.filter(v => v.target.kind === kind).map(v => v.target.name))];
+					this.recorder!.add({
+						type: 'view', from: this.recorder!.time(from),
+						hunks: view.filter(v => v.target.kind === 'hunk').map(v => ({ hunk: v.target.name, lines: showRanges(v.ranges) })),
+						paragraphs: names('paragraph'), examples: names('example'),
+					}, to);
+				}),
 			});
 		}
 
@@ -249,6 +279,8 @@ export class Screen implements MountedReview {
 	unmount(): void {
 		this.strip.close();
 		this.watcher?.stop();
+		this.recorder?.add({ type: 'close' });
+		this.recorder?.flush();
 		this.flush();
 		cancelAnimationFrame(this.frame);
 		document.removeEventListener('keydown', this.onKey);
@@ -612,7 +644,7 @@ export class Screen implements MountedReview {
 		const items = this.review.sections.map(s => {
 			const passages = allPassages(s);
 			const count = h('span', { class: 'ctr-dim' });
-			const button = h('button', { type: 'button', class: `depth-${Math.min(s.depth, 3)}`, on: { click: () => { this.toggleOutline(false); this.jump(() => this.goToSection(s)); } } }, h('span', {}, s.titleText), this.noteCount(p => !!p.change.passage && passages.includes(p.change.passage)), count);
+			const button = h('button', { type: 'button', class: `depth-${Math.min(s.depth, 3)}`, on: { click: () => { this.toggleOutline(false); this.jump(() => this.goToSection(s), 'outline'); } } }, h('span', {}, s.titleText), this.noteCount(p => !!p.change.passage && passages.includes(p.change.passage)), count);
 			button.dataset.s = String(s.index);
 			this.marks.push(() => {
 				const { done, of } = progressOf(passages, this.viewed);
@@ -622,7 +654,7 @@ export class Screen implements MountedReview {
 			});
 			return h('li', {}, button);
 		});
-		const start = h('button', { type: 'button', on: { click: () => { this.toggleOutline(false); this.jump(() => this.goStart()); } } }, h('span', {}, 'Start'));
+		const start = h('button', { type: 'button', on: { click: () => { this.toggleOutline(false); this.jump(() => this.goStart(), 'outline'); } } }, h('span', {}, 'Start'));
 		start.dataset.s = '-1';
 		this.outline.setAttribute('aria-label', 'Outline');
 		this.outline.replaceChildren(h('ol', {}, h('li', {}, start), ...items));
@@ -780,7 +812,7 @@ export class Screen implements MountedReview {
 			}
 			const marks = f.changes.flatMap(c => c.marks);
 			const count = h('span', { class: 'ctr-dim' });
-			const button = h('button', { type: 'button', title: f.file, on: { click: () => { this.toggleOutline(false); this.goToFile(i); } } }, h('span', {}, f.file.slice(slash)), this.noteCount(p => f.changes.includes(p.change)), count);
+			const button = h('button', { type: 'button', title: f.file, on: { click: () => { this.toggleOutline(false); this.goToFile(i); this.moved('outline'); } } }, h('span', {}, f.file.slice(slash)), this.noteCount(p => f.changes.includes(p.change)), count);
 			button.dataset.f = String(i);
 			this.marks.push(() => {
 				const done = marks.length > 0 && marks.every(m => this.viewed.has(m));
@@ -835,6 +867,7 @@ export class Screen implements MountedReview {
 		const head = this.headOf(s);
 		const before = head.getBoundingClientRect().top;
 		this.toggled.set(s.id, folded);
+		this.recorder?.add({ type: 'fold', what: s.titleText, open: !folded });
 		this.applyFolding();
 		this.fitText();
 		this.scrollTo(this.scroller.scrollTop + head.getBoundingClientRect().top - before);
@@ -1104,12 +1137,22 @@ export class Screen implements MountedReview {
 	}
 
 	/** Remember where we are before going far, so that `b` leads back. */
-	private jump(go: () => void): void {
+	private jump(go: () => void, how: Move = 'link'): void {
 		this.history.push({ view: this.view, saved: savePlace(this.review, this.place, this.offsetOfPlace()), file: this.file, fileChange: this.fileChange, top: this.scroller.scrollTop });
 		if (this.history.length > 50) {
 			this.history.shift();
 		}
 		go();
+		this.moved(how);
+	}
+
+	private moved(how: Move, key?: string): void {
+		// The key that led here says so itself.
+		if (this.recorder && (!this.inKey || key)) {
+			const change = this.view === 'files' ? this.fileChange : this.place.change;
+			const p = this.review.passages[this.place.passage];
+			this.recorder.add({ type: 'move', how, key, to: change ? this.nameOf(change) : this.view === 'files' ? this.review.files[this.file]?.file ?? '' : p?.id ?? '' });
+		}
 	}
 
 	private nameOf(c: Change): string {
@@ -1339,6 +1382,9 @@ export class Screen implements MountedReview {
 				this.cleared.add(m);
 			}
 		}
+		if (changed.length > 0) {
+			this.recorder?.add({ type: 'mark', on, by, marks: changed });
+		}
 		this.refreshMarks();
 		this.save();
 	}
@@ -1458,7 +1504,9 @@ export class Screen implements MountedReview {
 			headSha: this.headSha(),
 		};
 		const where = change ? `${this.ctx.nameOf(change.hunk.file)} line ${change.hunk.startLine}` : block ? 'the example' : 'the paragraph';
-		this.feedback!.give(feedback, where);
+		if (this.feedback!.give(feedback, where)) {
+			this.recorder?.add({ type: 'feedback', id: feedback.id, kind, on: change ? this.nameOf(change) : block ? p!.asides[on.aside!].id : p?.id });
+		}
 		this.announce(where);
 	}
 
@@ -1574,6 +1622,9 @@ export class Screen implements MountedReview {
 			return;
 		}
 		const old = this.drafts.get(this.draftKey(c));
+		if (!old) {
+			this.ctx.commented('started', `${c.hunk.file}:${endLine}`);
+		}
 		this.setDraft(c, { side, startLine, endLine, body: old?.body ?? '', focus: true });
 		const form = this.views.get(c)?.element.querySelector('.ctr-writer');
 		if (form) {
@@ -1632,11 +1683,13 @@ export class Screen implements MountedReview {
 			label: 'Comment on this paragraph', submit: 'Comment', body: '',
 			send: async body => {
 				const thread = await this.host.postComment!({ file: tourFile, side: 'new', ...p.source!, body });
+				this.ctx.commented('posted', p.id);
 				form.remove();
 				this.setThreads([...this.data.threads ?? [], thread]);
 			},
-			cancel: () => { form.remove(); this.focus(this.elementOf(p)); },
+			cancel: () => { this.ctx.commented('given up', p.id); form.remove(); this.focus(this.elementOf(p)); },
 		});
+		this.ctx.commented('started', p.id);
 		talk.append(form);
 		form.querySelector('textarea')!.focus();
 	}
@@ -1688,12 +1741,14 @@ export class Screen implements MountedReview {
 		if (change) {
 			this.expectedTop = this.scroller.scrollTop;
 			this.setPlace({ passage: change.passage!.index, change });
+			this.moved('click');
 			return;
 		}
 		const stop = this.stops.find(s => s.el.contains(target));
 		if (stop) {
 			this.expectedTop = this.scroller.scrollTop;
 			this.setPlace({ passage: stop.passage.index, change: stop.passage === this.review.passages[this.place.passage] ? this.place.change : stop.passage.changes[0] });
+			this.moved('click');
 		}
 	};
 
@@ -1763,7 +1818,15 @@ export class Screen implements MountedReview {
 		const name = KEYS.find(k => k.keys.includes(e.key))?.action ?? '';
 		if (this.can(name)) {
 			e.preventDefault();
-			this.actions[name]();
+			this.inKey = true;
+			try {
+				this.actions[name]();
+			} finally {
+				this.inKey = false;
+			}
+			if (MOVES.has(name)) {
+				this.moved(name === 'back' ? 'back' : 'key', e.key);
+			}
 		}
 	};
 
@@ -1893,7 +1956,7 @@ export class Screen implements MountedReview {
 	}
 
 	private find(): void {
-		this.openDialog(searchDialog(this.review, hit => this.jump(() => this.goToHit(hit))));
+		this.openDialog(searchDialog(this.review, hit => this.jump(() => this.goToHit(hit), 'search')));
 	}
 
 	private goToHit(hit: Hit): void {
@@ -1935,7 +1998,8 @@ export class Screen implements MountedReview {
 	/** The page is hidden or closed; there may be no later chance. */
 	private readonly onLeave = (e: Event) => {
 		if (document.visibilityState === 'hidden' || e.type === 'pagehide') {
-			this.watcher?.look();
+			this.watcher?.cut();
+			this.recorder?.flush();
 			this.flush();
 		}
 	};
