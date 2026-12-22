@@ -37,8 +37,8 @@ export interface Feedback {
 	/** The same id again replaces what was sent before: a line of text came later, or it was taken back. */
 	id: string;
 	kind: 'wasted' | 'missing';
-	about: 'paragraph' | 'hunk' | 'example';
-	/** Headings around it, the outermost first. */
+	about: 'paragraph' | 'hunk' | 'example' | 'section';
+	/** Headings around it, the outermost first. For a section its own is the last, and nothing below is there. */
 	sections: string[];
 	/** The first sentence of its paragraph. */
 	paragraph?: string;

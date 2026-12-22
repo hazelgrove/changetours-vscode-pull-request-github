@@ -104,9 +104,17 @@ export class Screen implements MountedReview {
 	/** Until then, scrolling is the reader's. */
 	private readerUntil = 0;
 	private lastFocus?: HTMLElement;
+	/** What lost the focus last, and when. */
+	private lost?: { el: HTMLElement; at: number };
 	private frame = 0;
 	private timer?: ReturnType<typeof setTimeout>;
 	private single = false;
+	/** The screen has no size at the moment. */
+	private gone = false;
+	/** Where the place was on the screen when it last had one, */
+	private offset = TOP;
+	/** and the width it was laid out for. */
+	private width = 0;
 
 	constructor(container: HTMLElement, private readonly host: ReviewHost, initial: ReviewData) {
 		this.data = { ...initial };
@@ -204,6 +212,8 @@ export class Screen implements MountedReview {
 		const saved = initial.memory?.position;
 		const place = findPlace(this.review, saved);
 		if (saved && place) {
+			// It may have no size yet, and go there when it has.
+			this.offset = saved.offset;
 			this.goTo(place, { offset: saved.offset });
 		} else {
 			this.setPlace({ passage: 0, change: this.review.passages[0]?.changes[0] });
@@ -214,6 +224,9 @@ export class Screen implements MountedReview {
 		}
 		document.addEventListener('keydown', this.onReader, true);
 		this.root.addEventListener('focusin', e => { this.lastFocus = e.target as HTMLElement; });
+		this.root.addEventListener('focusout', e => { this.lost = { el: e.target as HTMLElement, at: performance.now() }; });
+		window.addEventListener('blur', this.onWindow);
+		window.addEventListener('focus', this.onWindow);
 		this.scroller.addEventListener('scroll', this.onScroll, { passive: true });
 		this.scroller.addEventListener('pointerdown', this.onPointerDown);
 		this.scroller.addEventListener('click', this.onClick);
@@ -231,7 +244,7 @@ export class Screen implements MountedReview {
 		const keys = Object.keys(changes) as (keyof typeof changes)[];
 		const rebuild = keys.some(k => (k === 'tour' || k === 'pullRequest') && changes[k] !== this.data[k]);
 		const redraw = rebuild || keys.some(k => (k === 'unavailable' || k === 'tourFile') && JSON.stringify(changes[k]) !== JSON.stringify(this.data[k]));
-		const saved = savePlace(this.review, this.place, this.offsetOfPlace());
+		const saved = this.saved();
 		const top = this.scroller.scrollTop;
 		const oldNotes = this.data.notes ?? [];
 		const file = this.review.files[this.file]?.file;
@@ -285,6 +298,8 @@ export class Screen implements MountedReview {
 		cancelAnimationFrame(this.frame);
 		document.removeEventListener('keydown', this.onKey);
 		document.removeEventListener('keydown', this.onReader, true);
+		window.removeEventListener('blur', this.onWindow);
+		window.removeEventListener('focus', this.onWindow);
 		window.removeEventListener('pagehide', this.onLeave);
 		document.removeEventListener('visibilitychange', this.onLeave);
 		this.dark.removeEventListener('change', this.onDark);
@@ -311,12 +326,16 @@ export class Screen implements MountedReview {
 		}
 	};
 
+	private isGone(): boolean {
+		return this.root.clientWidth === 0 || this.root.clientHeight === 0;
+	}
+
 	private isSingle(): boolean {
 		return this.layout === 'single' || this.root.clientWidth < NARROW;
 	}
 
 	private applyLayout(): void {
-		const width = this.root.clientWidth;
+		const width = this.width = this.root.clientWidth;
 		this.root.classList.toggle('is-single', this.single);
 		this.root.classList.toggle('is-narrow', width < NARROW);
 		this.root.classList.toggle('is-wide', width >= WIDE);
@@ -327,8 +346,24 @@ export class Screen implements MountedReview {
 	}
 
 	private onResize(): void {
+		// Not shown: VS Code takes a hidden editor's size away, and with it goes
+		// the scroll position. Everything waits for the size to come back.
+		if (this.isGone()) {
+			this.gone = true;
+			return;
+		}
+		if (this.gone) {
+			this.gone = false;
+			const { offset, top } = this;
+			this.single = this.isSingle();
+			this.applyLayout();
+			this.fitText();
+			this.scrollTo(this.view === 'tour' ? this.scroller.scrollTop + this.offsetOfPlace() - offset : top);
+			return;
+		}
 		const single = this.isSingle();
-		const offset = this.offsetOfPlace();
+		// From before: by now the text has other line breaks, and the place has moved.
+		const { offset } = this;
 		const changed = single !== this.single;
 		this.single = single;
 		this.applyLayout();
@@ -919,6 +954,18 @@ export class Screen implements MountedReview {
 		return p && this.view === 'tour' && this.stops.length > 0 ? this.topOf(this.elementOf(p)) : TOP;
 	}
 
+	private keepOffset(): void {
+		// Between a change of the width and `onResize` the place is where the
+		// browser happened to put it. That is not where the reader had it.
+		if (!this.gone && !this.isGone() && this.root.clientWidth === this.width) {
+			this.offset = this.offsetOfPlace();
+		}
+	}
+
+	private saved(): SavedPosition | undefined {
+		return savePlace(this.review, this.place, this.gone || this.isGone() ? this.offset : this.offsetOfPlace());
+	}
+
 	private scrollTo(top: number): void {
 		this.readerUntil = 0;
 		this.scroller.scrollTop = top;
@@ -926,6 +973,10 @@ export class Screen implements MountedReview {
 	}
 
 	private readonly onScroll = () => {
+		if (this.gone || this.isGone()) {
+			return;
+		}
+		this.keepOffset();
 		const { scrollTop } = this.scroller;
 		if (Math.abs(scrollTop - this.expectedTop) < 1.5) {
 			this.top = scrollTop;
@@ -942,7 +993,9 @@ export class Screen implements MountedReview {
 		if (this.frame === 0) {
 			this.frame = requestAnimationFrame(() => {
 				this.frame = 0;
-				this.locate();
+				if (!this.isGone()) {
+					this.locate();
+				}
 			});
 		}
 	};
@@ -961,6 +1014,22 @@ export class Screen implements MountedReview {
 		const last = this.lastFocus;
 		(last?.isConnected && !last.closest('.ctr-live') ? last : this.scroller).focus({ preventScroll: true });
 	}
+
+	/**
+	 * VS Code clears the focus when it takes the keyboard, for Ctrl+P say. Back
+	 * from there, the rest of a comment would be typed as commands.
+	 */
+	private readonly onWindow = (e: Event) => {
+		const { lost } = this;
+		if (e.type === 'blur') {
+			// Not what the reader had left before.
+			if (lost && performance.now() - lost.at > 100) {
+				this.lost = undefined;
+			}
+		} else if (lost?.el.isConnected && document.activeElement === document.body) {
+			lost.el.focus({ preventScroll: true });
+		}
+	};
 
 	/** The last of `list` that starts above the eye. Its tops ascend. */
 	private atEye(list: HTMLElement[]): number {
@@ -1049,11 +1118,18 @@ export class Screen implements MountedReview {
 				}
 			}
 		}
+		this.keepOffset();
 		this.save();
 	}
 
 	private announce(text: string): void {
 		this.status.textContent = text;
+	}
+
+	/** Say why a key did nothing, to everybody. */
+	private refuse(why: string): void {
+		this.strip.show([h('span', { class: 'ctr-strip-text' }, why)]);
+		this.announce(why);
 	}
 
 	/**
@@ -1138,7 +1214,7 @@ export class Screen implements MountedReview {
 
 	/** Remember where we are before going far, so that `b` leads back. */
 	private jump(go: () => void, how: Move = 'link'): void {
-		this.history.push({ view: this.view, saved: savePlace(this.review, this.place, this.offsetOfPlace()), file: this.file, fileChange: this.fileChange, top: this.scroller.scrollTop });
+		this.history.push({ view: this.view, saved: this.saved(), file: this.file, fileChange: this.fileChange, top: this.scroller.scrollTop });
 		if (this.history.length > 50) {
 			this.history.shift();
 		}
@@ -1386,7 +1462,7 @@ export class Screen implements MountedReview {
 			this.recorder?.add({ type: 'mark', on, by, marks: changed });
 		}
 		this.refreshMarks();
-		this.save();
+		this.save(changed.length > 0);
 	}
 
 	// ------------------------------------------------------------ reading
@@ -1487,32 +1563,39 @@ export class Screen implements MountedReview {
 
 	// ------------------------------------------------------------ feedback
 
-	private give(kind: Feedback['kind'], on: { change?: Change; passage?: Passage; aside?: number }): void {
+	private give(kind: Feedback['kind'], on: { change?: Change; passage?: Passage; aside?: number; section?: Section }): void {
 		const { change } = on;
 		const p = on.passage ?? change?.passage ?? change?.places[0]?.passage;
 		const sections: string[] = [];
-		for (let s = p?.section; s; s = s.parent) {
+		for (let s = on.section ?? p?.section; s; s = s.parent) {
 			sections.unshift(s.titleText);
 		}
 		const block = on.aside === undefined ? undefined : p!.asides[on.aside].block;
 		const feedback: Feedback = {
 			id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-			kind, about: change ? 'hunk' : block ? 'example' : 'paragraph', sections,
+			kind, about: on.section ? 'section' : change ? 'hunk' : block ? 'example' : 'paragraph', sections,
 			paragraph: p && inlineText(leadOf(p)) || undefined, source: p?.source,
 			...(change && { file: change.hunk.file, startLine: change.hunk.startLine, endLine: change.hunk.endLine }),
 			...(block?.t === 'code' && { program: block.text }),
 			headSha: this.headSha(),
 		};
-		const where = change ? `${this.ctx.nameOf(change.hunk.file)} line ${change.hunk.startLine}` : block ? 'the example' : 'the paragraph';
-		if (this.feedback!.give(feedback, where)) {
-			this.recorder?.add({ type: 'feedback', id: feedback.id, kind, on: change ? this.nameOf(change) : block ? p!.asides[on.aside!].id : p?.id });
+		const where = on.section ? `the section \u201c${on.section.titleText}\u201d` : change ? `${this.ctx.nameOf(change.hunk.file)} line ${change.hunk.startLine}` : block ? 'the example' : 'the paragraph';
+		const name = on.section ? on.section.titleText : change ? this.nameOf(change) : block ? p!.asides[on.aside!].id : p?.id;
+		if (this.feedback!.give(feedback, where, `${feedback.about} ${on.section?.id ?? change?.id ?? name}`)) {
+			this.recorder?.add({ type: 'feedback', id: feedback.id, kind, on: name });
 		}
 		this.announce(where);
 	}
 
-	/** The example the reader is in, else the change here, else the paragraph. */
+	/** The folded section, else the example the reader is in, else the change here, else the paragraph. */
 	private giveHere(kind: Feedback['kind']): void {
 		if (!this.feedback) {
+			return;
+		}
+		const here = this.review.passages[this.place.passage];
+		const section = this.view === 'tour' && here ? this.foldedAround(here) : undefined;
+		if (section) {
+			this.give(kind, { section });
 			return;
 		}
 		const active = scopeOf(this.root).activeElement;
@@ -1618,7 +1701,7 @@ export class Screen implements MountedReview {
 		}
 		const off = this.data.unavailable?.comments;
 		if (off) {
-			this.announce(off);
+			this.refuse(off);
 			return;
 		}
 		const old = this.drafts.get(this.draftKey(c));
@@ -1641,6 +1724,10 @@ export class Screen implements MountedReview {
 		if (!change) {
 			this.commentOnText(this.review.passages[this.place.passage]);
 			return;
+		}
+		if (this.view === 'tour' && !this.data.unavailable?.comments) {
+			// The comment is written at its line, so that has to be seen.
+			this.unfoldAround(change.passage!);
 		}
 		const view = this.views.get(change)!;
 		// Lines selected in the code are the lines meant.
@@ -1670,9 +1757,10 @@ export class Screen implements MountedReview {
 			return;
 		}
 		if (unavailable?.comments) {
-			this.announce(unavailable.comments);
+			this.refuse(unavailable.comments);
 			return;
 		}
+		this.unfoldAround(p);
 		const talk = this.page.querySelector<HTMLElement>(`.ctr-passage[data-p="${p.index}"] .ctr-talk`)!;
 		const open = talk.querySelector('textarea');
 		if (open) {
@@ -1832,7 +1920,9 @@ export class Screen implements MountedReview {
 
 	/** Whether a key does anything with this host. */
 	private can(action: string): boolean {
-		return action in this.actions && (this.feedback !== undefined || action !== 'wasted' && action !== 'missing') && (this.reading !== undefined || action !== 'undoReading');
+		const { host } = this;
+		const needs: Record<string, unknown> = { around: host.loadLines, open: host.openFile, comment: host.postComment, commentText: host.postComment && this.data.tourFile };
+		return action in this.actions && (!(action in needs) || !!needs[action]) && (this.feedback !== undefined || action !== 'wasted' && action !== 'missing') && (this.reading !== undefined || action !== 'undoReading');
 	}
 
 	private readonly actions: Record<string, () => void> = {
@@ -1894,7 +1984,7 @@ export class Screen implements MountedReview {
 	private openFile(c: Change, row?: number): void {
 		const off = this.data.unavailable?.files;
 		if (off) {
-			this.announce(off);
+			this.refuse(off);
 			return;
 		}
 		const { hunk } = c;
@@ -1989,9 +2079,11 @@ export class Screen implements MountedReview {
 
 	// ------------------------------------------------------------ memory
 
-	private save(): void {
-		if (this.host.remember && this.timer === undefined) {
-			this.timer = setTimeout(this.flush, 400);
+	/** Marks are handed over at once: VS Code closes an editor without a last word. */
+	private save(marks = false): void {
+		if (this.host.remember && (marks || this.timer === undefined)) {
+			clearTimeout(this.timer);
+			this.timer = setTimeout(this.flush, marks ? 0 : 400);
 		}
 	}
 
@@ -2013,7 +2105,7 @@ export class Screen implements MountedReview {
 		}
 		clearTimeout(this.timer);
 		this.timer = undefined;
-		const memory: ReviewMemory = { viewed: [...this.viewed], position: savePlace(this.review, this.place, this.offsetOfPlace()) };
+		const memory: ReviewMemory = { viewed: [...this.viewed], position: this.saved() };
 		if (this.by.size > 0) {
 			memory.by = Object.fromEntries(this.by);
 		}

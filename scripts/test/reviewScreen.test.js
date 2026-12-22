@@ -705,6 +705,131 @@ test('one key says that something wasted attention or was missing', concurrently
 	assert.ok(last[0].about === 'example' && last[0].program.includes('type List(a)') && !last[0].withdrawn && last[1].withdrawn && last[0].id === last[1].id);
 });
 
+test('in a folded section the keys are about the section, not about what cannot be seen', concurrently, async t => {
+	const page = await open(t, 'folded section', SMALL, { query: '&record' });
+	const said = () => page.evaluate(() => window.hostLog.filter(([what]) => what === 'feedback').map(([, f]) => f));
+	await keys(page, 'J');
+	await page.locator('.ctr-head-toggle').first().click();
+	await keys(page, 'x');
+	assert.match(await page.locator('.ctr-strip').textContent(), /Wasted my attention: the section \u201cOne\u201d/);
+	await keys(page, 'X');
+	const [wasted, missing] = await said();
+	const { id, ...rest } = JSON.parse(JSON.stringify(wasted));
+	assert.deepStrictEqual(rest, { kind: 'wasted', about: 'section', sections: ['One'] });
+	assert.deepStrictEqual([missing.kind, missing.about], ['missing', 'section']);
+	assert.notStrictEqual(missing.id, id);
+	// Open again, it is about the hunk; and in All changes nothing is folded away.
+	await keys(page, 'e', 'x');
+	assert.strictEqual((await said()).pop().file, 'a.ml');
+	await page.locator('.ctr-head-toggle').first().click();
+	await keys(page, 'a', 'x');
+	assert.strictEqual((await said()).pop().about, 'hunk');
+});
+
+test('a comment in a folded section opens it, so that one sees what one types', concurrently, async t => {
+	for (const key of ['c', 'Shift+C']) {
+		const page = await open(t, 'folded comment', SMALL);
+		await keys(page, 'J');
+		await page.locator('.ctr-head-toggle').first().click();
+		await keys(page, key);
+		await page.keyboard.type('va');
+		assert.strictEqual(await page.locator('.ctr-writer textarea').inputValue(), 'va', key);
+		assert.ok(await page.locator('.ctr-writer textarea').isVisible());
+	}
+});
+
+test('the same key on the next paragraph is about that one, not a reason for the first', concurrently, async t => {
+	const words = ['---', 'schemaVersion: 1', '---', '# T', '', '## One', '', 'First.', '', '## Two', '', 'Second.', ''].join('\n');
+	const page = await open(t, 'paragraphs', words, { query: '&record' });
+	await keys(page, 'x', 'j', 'x');
+	const said = await page.evaluate(() => window.hostLog.filter(([what]) => what === 'feedback').map(([, f]) => f.paragraph));
+	assert.strictEqual(new Set(said).size, 2, said.join());
+});
+
+test('what is typed stays in the text field, and shortcuts of the page around still work there', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN), { query: '&record' });
+	await page.evaluate(() => { window.outside = []; addEventListener('keydown', e => window.outside.push((e.ctrlKey ? 'Ctrl+' : '') + e.key)); });
+	const outside = () => page.evaluate(() => window.outside.splice(0).filter(k => k !== 'Control' && k !== 'Ctrl+Control'));
+	for (const [open, field] of [[['n', 'c'], '.ctr-writer textarea'], [['Escape', 'x', 'x'], '.ctr-strip input'], [['Escape', '/'], '.ctr-search input']]) {
+		await keys(page, ...open);
+		await page.locator(field).waitFor();
+		await outside();
+		await keys(page, 'a', 'ArrowLeft', 'Control+z', 'Control+b');
+		assert.deepStrictEqual(await outside(), ['Ctrl+b'], field);
+	}
+});
+
+test('a comment goes on where it was when the window had lost the focus', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	await keys(page, 'n', 'c');
+	await page.keyboard.type('first');
+	const away = clear => page.evaluate(on => {
+		if (on) {
+			document.activeElement.blur();
+		}
+		window.dispatchEvent(new Event('blur'));
+	}, clear);
+	const back = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+	// As VS Code does it.
+	await away(true);
+	await back();
+	await page.keyboard.type(' vj');
+	assert.strictEqual(await page.locator('.ctr-writer textarea').inputValue(), 'first vj');
+	assert.strictEqual(await progress(page), '0 of 203 changes viewed');
+	// The reader had left it: it stays left.
+	await page.evaluate(() => document.activeElement.blur());
+	await page.waitForTimeout(150);
+	await away(false);
+	await back();
+	assert.strictEqual(await page.evaluate(() => document.activeElement === document.body), true);
+});
+
+test('a screen that had no size for a while is where it was', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	for (const go of [['J', 'J', 'n', 'n'], ['a', 'j', 'j']]) {
+		await keys(page, ...go);
+		await settle(page);
+		const where = () => page.evaluate(() => [document.querySelector('.ctr-scroll').scrollTop, document.querySelector('.ctr-place').textContent]);
+		const before = await where();
+		assert.ok(before[0] > 500);
+		// What VS Code does to an editor it hides.
+		await page.evaluate(() => { document.querySelector('.ctr').parentElement.style.display = 'none'; });
+		await settle(page);
+		await page.evaluate(() => { document.querySelector('.ctr').parentElement.style.display = ''; });
+		await settle(page);
+		assert.deepStrictEqual(await where(), before);
+	}
+});
+
+test('beside the code or above it, the paragraph stays at its height on the screen', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	await keys(page, 'J', 'J', 'J', 'J', 'j');
+	const at = () => page.evaluate(() => [document.querySelector('.ctr-place').textContent, Math.round(document.querySelector('.ctr-row.is-here').getBoundingClientRect().top)]);
+	const before = await at();
+	for (const width of [620, 1440]) {
+		await page.setViewportSize({ width, height: 900 });
+		await settle(page);
+		const after = await at();
+		assert.ok(after[0] === before[0] && Math.abs(after[1] - before[1]) <= 2, `${width}: ${before} ${after}`);
+	}
+});
+
+test('why something cannot be done is there to be seen', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL), { more: { unavailable: { files: 'Check it out to open its files.', comments: 'Check it out to comment.' } } });
+	await keys(page, 'n', 'o');
+	assert.match(await page.locator('.ctr-strip').innerText(), /to open its files/);
+	await keys(page, 'c');
+	assert.match(await page.locator('.ctr-strip').innerText(), /to comment/);
+});
+
+test('beside a folded heading the button is one line, on a phone too', concurrently, async t => {
+	const tour = SMALL.replace('## Two', '## Two, with a heading that is much too long for a single line');
+	const page = await open(t, 'phone', tour, { width: 390, height: 844, hasTouch: true, isMobile: true });
+	await page.evaluate(() => document.querySelectorAll('.ctr-head-toggle').forEach(b => b.click()));
+	const heads = await page.evaluate(() => [...document.querySelectorAll('.ctr-section-fold')].map(b => [b.getBoundingClientRect().height, b.getBoundingClientRect().right]));
+	assert.ok(heads.length === 4 && heads.every(([height, right]) => height < 40 && right <= 390), JSON.stringify(heads));
+});
+
 test('the server beside the page keeps the log and gives the marks back', { skip }, async t => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-log-'));
 	const logging = await serve(port + 1, built, dir);

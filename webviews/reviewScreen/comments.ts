@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { h, plural } from './dom';
+import { h, keepTyping, plural } from './dom';
 import type { NewComment, ReviewComment, ReviewHost, ReviewThread, Side } from './host';
 import { type LinkActions, parseBlocks, renderBlocks } from './markdown';
 import type { Change } from './model';
@@ -117,7 +117,7 @@ export function writer(o: WriterOptions): HTMLElement {
 			e.preventDefault();
 			o.cancel();
 		}
-		e.stopPropagation();
+		keepTyping(e);
 	});
 	return form;
 }

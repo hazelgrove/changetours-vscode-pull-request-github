@@ -3,7 +3,7 @@
  *  Licensed under the MIT License. See License.txt in the project root for license information.
  *--------------------------------------------------------------------------------------------*/
 
-import { h, plural } from './dom';
+import { h, keepTyping, plural } from './dom';
 import { type Hit, type Review, search } from './model';
 
 const NAMES: Record<Hit['kind'], [string, string]> = { section: ['section', 'sections'], text: ['paragraph', 'paragraphs'], file: ['file', 'files'], code: ['line of code', 'lines of code'] };
@@ -63,6 +63,9 @@ export function searchDialog(review: Review, go: (hit: Hit) => void): HTMLDialog
 		frame = requestAnimationFrame(run);
 	});
 	input.addEventListener('keydown', e => {
+		if (e.key !== 'Escape') {
+			keepTyping(e);
+		}
 		const step = { ArrowDown: 1, ArrowUp: -1, PageDown: 10, PageUp: -10 }[e.key];
 		if (step) {
 			e.preventDefault();

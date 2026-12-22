@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 
-import { h, icon, scopeOf } from './dom';
+import { h, icon, keepTyping, scopeOf } from './dom';
 import type { Feedback } from './host';
 
 /** Long enough to decide whether to add a word; short enough to be gone when one reads on. */
@@ -63,8 +63,8 @@ export class FeedbackStrip {
 	constructor(private readonly strip: Strip, private readonly send: (feedback: Feedback) => void | Promise<unknown>, private readonly back: () => void) { }
 
 	/** False when it was given already, and the reader now says why. */
-	give(feedback: Feedback, where: string): boolean {
-		const key = `${feedback.kind} ${where}`;
+	give(feedback: Feedback, where: string, on: string): boolean {
+		const key = `${feedback.kind} ${on}`;
 		if (this.last?.key === key) {
 			this.last.why.focus();
 			return false;
@@ -94,7 +94,7 @@ export class FeedbackStrip {
 			this.back();
 		};
 		why.addEventListener('keydown', e => {
-			e.stopPropagation();
+			keepTyping(e);
 			if ((e.key === 'Enter' || e.key === 'Escape') && !e.isComposing) {
 				e.preventDefault();
 				done();

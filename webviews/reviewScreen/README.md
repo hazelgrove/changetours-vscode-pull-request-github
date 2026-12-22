@@ -19,7 +19,7 @@ The element needs a height of its own. The screen scrolls inside it.
 
 | Function | For |
 |---|---|
-| `remember(memory)` | Store this JSON value and give it back as `memory` next time. It holds the viewed marks, how each was set (`by`: `'reading'` or `'hand'`), what was read of the rest, and the position. |
+| `remember(memory)` | Store this JSON value and give it back as `memory` next time. A mark comes at once, a new position within half a second. It holds the viewed marks, how each was set (`by`: `'reading'` or `'hand'`), what was read of the rest, and the position. |
 | `openFile({ file, previousFile, side, startLine, endLine, patch })` | Open a file at some lines. |
 | `loadLines({ file, side, startLine, endLine })` | Promise of these lines, for "Show lines around". Fewer lines mean the file ends. |
 | `postComment({ file, side, startLine, endLine, body })` | Promise of the new thread. Reject to say why not; the text is kept. |
@@ -51,7 +51,7 @@ The element needs a height of its own. The screen scrolls inside it.
 
 **Marks set by reading.** A hunk is marked viewed when all its changed lines were on the screen long enough; text without code, when its words were. The unread lines on the screen share the time: 250 ms for a new line, 100 for a removed one, 80 for a word, together at least 1.5 seconds and at most 8. Time counts while the page is visible and has the focus, with a key, pointer or scroll in the last 30 seconds, and not while the page moves faster than 600 pixels a second. The reasons for the numbers are in `reading.ts`; `reading: { line: 400 }` changes one. Folded lines were not seen: such a hunk stays open and says "24 of 96 lines". A box cleared by hand stays clear, and `z` takes the latest automatic marks back.
 
-**Feedback** is `{ id, kind, about, sections, paragraph, source, file, startLine, endLine, program, text, withdrawn, headSha }`. `kind` is `'wasted'` (key `x`) or `'missing'` (`X`); `about` is `'paragraph'`, `'hunk'` or `'example'`. It comes at once. When the reader adds a line of text or takes it back, it comes again with the same `id`: the last one counts.
+**Feedback** is `{ id, kind, about, sections, paragraph, source, file, startLine, endLine, program, text, withdrawn, headSha }`. `kind` is `'wasted'` (key `x`) or `'missing'` (`X`); `about` is `'paragraph'`, `'hunk'`, `'example'` or `'section'`: a folded section stands for all in it, so there the keys are about the section, with its headings in `sections` and no file or paragraph. It comes at once. When the reader adds a line of text or takes it back, it comes again with the same `id`: the last one counts.
 
 **The record** is a plain list of events, `{ type, time, … }`, with `time` in milliseconds since `open`, from a clock that never jumps. `open` has the time of day and a `format`, now 1.
 
@@ -72,4 +72,8 @@ The types, with every detail, are in `host.ts`. From OCaml, a JavaScript object 
 
 The whole program goes to `renderExample`. When its first line is a comment (`# text #`, `// text`, …), the screen shows that as the caption, and leaves it out of the code view.
 
-**Keys** work while nothing outside the screen has the focus.
+**Keys** work while nothing outside the screen has the focus. What is typed in a text field of the screen does not reach the page around it; other shortcuts do.
+
+**Hiding it** (`display: none`) is fine: the screen is where it was when it is shown again.
+
+**In VS Code** the host is `webviews/codeTourEditorView/reviewScreenHost.tsx`. `npm run compile && npm run test:review-screen-vscode` opens a tour there and looks at the screen.

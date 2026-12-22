@@ -57,6 +57,17 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 }
 
 /** The document or the shadow root an element is in. Focus, selection and hit tests are asked there. */
+/**
+ * For a key pressed in a text field of ours: the page around has no business
+ * with what is typed or edited there, but its shortcuts (Ctrl+P in VS Code) go on working.
+ */
+export function keepTyping(e: KeyboardEvent): void {
+	const edits = /^(?:[acvxyz]|Enter|Backspace|Delete|Home|End|Arrow\w+)$/i.test(e.key);
+	if (edits || e.key === 'Escape' || e.key.length === 1 && !(e.ctrlKey || e.metaKey || e.altKey) || e.getModifierState('AltGraph')) {
+		e.stopPropagation();
+	}
+}
+
 export function scopeOf(el: Element): Document | ShadowRoot {
 	const root = el.getRootNode();
 	return root instanceof ShadowRoot ? root : el.ownerDocument;

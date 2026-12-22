@@ -11,7 +11,7 @@ The text of the tour is on the left and the code it is about on the right. They 
 - **All changes** (`a`) is a plain list of files with the same marks. Every hunk there says where the tour talks about it, or why it is left out.
 - Every hunk names its file, also while its code scrolls. Point at the name for the whole path.
 - Where the page knows findings of an earlier review, they stand at their lines. The outline counts the open ones; `f` and `Shift+F` go to the next and the previous.
-- Where the page takes feedback, `x` says that this wasted your attention and `X` that something is missing here. Press it again to say why.
+- Where the page takes feedback, `x` says that this wasted your attention and `X` that something is missing here. Press it again to say why. On a folded section they are about the section. VS Code keeps this on your computer; **Change Tour: Show Feedback on This Tour** opens the file.
 - `/` searches text, files and code.
 - `c` comments on the code: on the selected lines, or the ones the tour points at. You can also drag over line numbers. `Shift+C` comments on the paragraph. Comments need the pull request to be checked out.
 - `o` opens the file, in the diff editor.
