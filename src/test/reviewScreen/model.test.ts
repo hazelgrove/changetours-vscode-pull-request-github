@@ -175,6 +175,25 @@ describe('Review screen', function () {
 		});
 	});
 
+	describe('after a push that moved a hunk', function () {
+		// Two lines of context before the change instead of one, and fifteen lines further down.
+		const now = ['@@ -9,4 +24,4 @@', ' above', ' other context', '-old', '+new', ' after'].join('\n');
+		const at = (r: Review) => [r.changes[0].hunk.startLine, [...r.changes[0].focus].map(i => parseRows(r.changes[0].hunk.patch!)[i].text)];
+
+		it('shows it as the pull request has it, with the same lines highlighted and the same mark', function () {
+			const body = hunk('a.ts', EDIT, ' highlights=new:11-12');
+			const before = review(body);
+			const r = review(body, { pullRequest: { files: [{ file: 'a.ts', patch: now }] } });
+			assert.deepStrictEqual([at(before), at(r)], [[10, ['new', 'after']], [24, ['new', 'after']]]);
+			assert.deepStrictEqual(r.changes[0].marks, before.changes[0].marks);
+		});
+
+		it('leaves it alone when the same edit is there twice', function () {
+			const r = review(hunk('a.ts', EDIT), { pullRequest: { files: [{ file: 'a.ts', patch: `${now}\n${MOVED.join('\n').replace(/25/, '60')}` }] } });
+			assert.strictEqual(r.changes[0].hunk.startLine, 10);
+		});
+	});
+
 	it('names files as briefly as it can', function () {
 		const r = review(['src/a/index.ts', 'src/b/index.ts', 'src/b/x.ts', 'index.ts'].flatMap(f => hunk(f, EDIT)));
 		assert.deepStrictEqual(Object.fromEntries(r.names), { 'src/a/index.ts': 'a/index.ts', 'src/b/index.ts': 'b/index.ts', 'src/b/x.ts': 'x.ts', 'index.ts': 'index.ts' });

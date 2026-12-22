@@ -538,6 +538,8 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 		return change;
 	};
 
+	/** The hunks of the pull request that make an edit of the tour. */
+	const current = new Map<string, HunkReference[]>();
 	const covered = new Map<ExcludedHunkMarker, { count: number; files: Set<string> }>();
 	for (const f of files ?? []) {
 		entry(f.file, f.previousFile);
@@ -548,6 +550,9 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 			const places = byEdit.get(edit) ?? (f.previousFile ? byEdit.get(editKey({ ...hunk, file: f.previousFile })) : undefined) ?? [];
 			places.forEach(p => seen.add(p.edit));
 			const change = add(hunk, places);
+			if (places.length > 0) {
+				current.set(places[0].edit, [...current.get(places[0].edit) ?? [], hunk]);
+			}
 			const marker = exclusions.find(e => isExcluded([e], f.file, hunk.startLine, hunk.endLine, print));
 			if (marker) {
 				const c = covered.get(marker) ?? { count: 0, files: new Set<string>() };
@@ -563,6 +568,9 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 				}
 			}
 		}
+	}
+	for (const [edit, now] of current) {
+		moveToNow(byEdit.get(edit)!, now);
 	}
 	for (const [edit, places] of byEdit) {
 		if (!seen.has(edit)) {
@@ -581,6 +589,43 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 		marker, count: files ? covered.get(marker)?.count ?? 0 : undefined,
 		files: files ? [...covered.get(marker)?.files ?? []] : [],
 	}));
+}
+
+/**
+ * Lines above a hunk that came or went move it without changing it. Show such
+ * a hunk as the pull request has it now: its line numbers are then right for
+ * comments, findings, opening the file and the lines around it.
+ */
+function moveToNow(places: Change[], now: HunkReference[]): void {
+	const starts = [...new Set(places.map(p => p.hunk.startLine))].sort((a, b) => a - b);
+	if (starts.length !== now.length) {
+		// The same edit several times in a file, and no telling which is which.
+		return;
+	}
+	for (const p of places) {
+		const to = now[starts.indexOf(p.hunk.startLine)];
+		if (to.patch === p.hunk.patch) {
+			continue;
+		}
+		const before = rowsFor(p.hunk);
+		const hunk = { ...p.hunk, highlights: undefined, file: to.file, previousFile: to.previousFile, patch: to.patch, startLine: to.startLine, endLine: to.endLine };
+		const after = rowsFor(hunk);
+		// The changed lines are the same; what is around them may be more or less.
+		const edits = (rows: Row[]) => rows.flatMap((r, i) => r.kind === 'add' || r.kind === 'del' ? [i] : []);
+		const [a, b] = [edits(before), edits(after)];
+		const focus = new Set<number>();
+		for (const i of p.focus) {
+			const k = Math.max(0, a.filter(x => x <= i).length - 1);
+			const j = b[k] + i - a[k];
+			if (after[j]?.kind === before[i].kind && after[j].text === before[i].text) {
+				focus.add(j);
+			}
+		}
+		if (a.length === b.length && (focus.size > 0 || p.focus.size === 0)) {
+			p.hunk = hunk;
+			p.focus = focus;
+		}
+	}
 }
 
 function shortNames(files: string[]): Map<string, string> {
