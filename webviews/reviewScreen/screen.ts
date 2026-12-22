@@ -1999,6 +1999,9 @@ export class Screen implements MountedReview {
 	private readonly onLeave = (e: Event) => {
 		if (document.visibilityState === 'hidden' || e.type === 'pagehide') {
 			this.watcher?.cut();
+			if (e.type === 'pagehide' && !(e as PageTransitionEvent).persisted) {
+				this.recorder?.add({ type: 'close' });
+			}
 			this.recorder?.flush();
 			this.flush();
 		}

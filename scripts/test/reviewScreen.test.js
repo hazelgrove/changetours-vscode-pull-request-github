@@ -728,12 +728,13 @@ test('the server beside the page keeps the log and gives the marks back', { skip
 	// Closed without a word: the last batch arrives all the same.
 	await first.close({ runBeforeUnload: false });
 	const files = () => fs.readdirSync(dir).map(f => fs.readFileSync(path.join(dir, f), 'utf8').trim().split('\n').map(l => JSON.parse(l)));
-	for (let i = 0; i < 40 && !files()[0]?.some(e => e.type === 'mark' && !e.on); i++) {
+	for (let i = 0; i < 40 && !files()[0]?.some(e => e.type === 'close'); i++) {
 		await new Promise(r => setTimeout(r, 50));
 	}
 	const [lines] = files();
 	assert.deepStrictEqual([lines[0].type, lines[0].tour], ['session', 'small.changetour.md']);
 	assert.ok(lines.some(e => e.type === 'open') && lines.some(e => e.type === 'view'));
+	assert.ok(lines.some(e => e.type === 'mark' && !e.on) && lines.some(e => e.type === 'close'));
 	assert.ok(lines.some(e => e.type === 'said' && e.kind === 'wasted'));
 	// Another browser, with no marks of its own.
 	const second = await visit();
