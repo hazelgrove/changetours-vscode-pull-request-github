@@ -8,6 +8,8 @@ The text of the tour is on the left and the code it is about on the right. They 
 - **Viewed** marks and your position are kept. When the tour changes after a push, only hunks whose edit changed lose their mark.
 - **Tests** (`t`) goes from a section to its tests, and from tests to the code. `b` goes back.
 - **All changes** (`a`) is a plain list of files with the same marks. Every hunk there says where the tour talks about it, or why it is left out.
+- Every hunk names its file, also while its code scrolls. Point at the name for the whole path.
+- Where the page knows findings of an earlier review, they stand at their lines. The outline counts the open ones; `f` and `Shift+F` go to the next and the previous.
 - `/` searches text, files and code.
 - `c` comments on the code: on the selected lines, or the ones the tour points at. You can also drag over line numbers. `Shift+C` comments on the paragraph. Comments need the pull request to be checked out.
 - `o` opens the file, in the diff editor.

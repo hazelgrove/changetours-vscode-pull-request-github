@@ -191,7 +191,7 @@ If the Change Tour is out of date with the underlying pull request, a banner is 
 
 Both are ordinary Markdown inside text, so they read well anywhere. The review screen can show more.
 
-- **Example:** a fenced block with `live` after its language, as in ```` ```hazel live ````. A page that can run the language shows it live; VS Code shows the code. `compare` runs the program before and after the change, side by side. `height=300` sets the height in pixels.
+- **Example:** a fenced block with `live` after its language, as in ```` ```hazel live ````. A page that can run the language shows it live; VS Code shows the code. `compare` runs the program before and after the change. `height=400` sets the height in pixels; without it, it is 320. Say what to look for in a comment on the program's first line (Hazel: `# text #`): it becomes the caption.
 - **Plot:** a table directly after a comment line. The table stays one click away.
 	```markdown
 	<!-- changetour:plot kind="bar" x="File" y="Patch coverage" -->
