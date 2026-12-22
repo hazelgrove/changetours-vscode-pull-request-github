@@ -1,11 +1,22 @@
 # Reviewing Change Tours
-![Reviewing interface](images/reviewing.png)
+![The review screen](images/review-screen.png)
 
-Use Change Tours to guide a code review.
-- The Change Tour narrative appears in the left panel.
-	- Selecting on a section filters to all hunks associated with that section.
-	- Selecting a paragraph within a section applies highlighting to the hunks associated with that paragraph.
-	- Selecting the **Excluded (N)** entry (if applicable) at the bottom of the outline filters the change list to show only the hunks the author explicitly excluded from the tour.
-- Use the `Open in file context` button on a hunk to see the surrounding file content.
-- Add GitHub comments directly to the hunks or directly to text in the tour.
-- Mark individual hunks as viewed or mark all hunks for a section as viewed to track progress.
+The text of the tour is on the left and the code it is about on the right. They move together: scroll, or go from paragraph to paragraph, and the code follows; click code, and its paragraph is found. There is nothing to filter and nothing to clear.
+
+- **Start** shows the headings and first sentences: the tour in a page. The outline shows how much of each section you have viewed and where you are.
+- Where the author highlighted lines, those are shown with a little around them. The rest is folded and opens in place.
+- **Viewed** marks and your position are kept. When the tour changes after a push, only hunks whose edit changed lose their mark.
+- **Tests** (`t`) goes from a section to its tests, and from tests to the code. `b` goes back.
+- **All changes** (`a`) is a plain list of files with the same marks. Every hunk there says where the tour talks about it, or why it is left out.
+- `/` searches text, files and code.
+- `c` comments on the code: on the selected lines, or the ones the tour points at. You can also drag over line numbers. `Shift+C` comments on the paragraph. Comments need the pull request to be checked out.
+- `o` opens the file, in the diff editor.
+- `l` puts text and code in one column, as on a narrow window.
+
+The keys to begin with are `j` and `k` (paragraph), `J` and `K` (section) and `v` (viewed, and go on). `?` lists them all, and can switch single-letter keys off.
+
+The diff is always inline here; **Toggle Diff Layout** is for the edit mode.
+
+## The same screen in a web page
+
+`npm run bundle:review-screen` builds `dist/review-screen/`: one script, one stylesheet, and a page to try them on (`node scripts/review-screen/serve.js`). See [webviews/reviewScreen/README.md](../webviews/reviewScreen/README.md).

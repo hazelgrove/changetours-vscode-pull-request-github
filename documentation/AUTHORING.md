@@ -186,3 +186,18 @@ The assistant only generates valid tours: every hunk it inserts is resolved serv
 If the Change Tour is out of date with the underlying pull request, a banner is shown with options to have the AI assistant update the tour. Individual hunks that are out of date show an indicator badge. Hunks from previous commits can be pinned to the tour as history.
 
 ![Drift banners and badges](images/driftDetection.png)
+
+## Examples and plots
+
+Both are ordinary Markdown inside text, so they read well anywhere. The review screen can show more.
+
+- **Example:** a fenced block with `live` after its language, as in ```` ```hazel live ````. A page that can run the language shows it live; VS Code shows the code. `compare` runs the program before and after the change, side by side. `height=300` sets the height in pixels.
+- **Plot:** a table directly after a comment line. The table stays one click away.
+	```markdown
+	<!-- changetour:plot kind="bar" x="File" y="Patch coverage" -->
+
+	| File | Patch coverage |
+	|---|---|
+	| `a.ts` | 91% |
+	```
+	`kind` is `bar`, `line` or `point`; `x` and `y` name columns, and `y` may name up to three, separated by commas.
