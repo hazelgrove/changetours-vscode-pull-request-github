@@ -180,7 +180,8 @@ async function getReviewScreenConfig(mode, env) {
 				for (const name of ['index.html', 'testPage.js', 'serve.mjs']) {
 					const file = path.join(testPage, name);
 					compilation.fileDependencies.add(file);
-					compilation.emitAsset(name, new webpack.sources.RawSource(fs.readFileSync(file)));
+					// As written: it is no part of the bundle, so the minimizer leaves it alone.
+					compilation.emitAsset(name, new webpack.sources.RawSource(fs.readFileSync(file)), { minimized: true });
 				}
 			});
 		},
