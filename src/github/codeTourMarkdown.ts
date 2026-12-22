@@ -224,6 +224,7 @@ const EXCLUDE_MARKER_PATTERN = /<!--\s*changetour:exclude\s+(.*?)\s*-->/g;
 const EXCLUDE_LINES_PATTERN = /^(\d+)-(\d+)$/;
 const DIFF_FENCE_OPEN_PATTERN = /^\s*(`{3,})diff\s*$/;
 const HUNK_BODY_RANGE_PATTERN = /^@@\s+-\d+(?:,\d+)?\s+\+(?<start>\d+)(?:,(?<count>\d+))?\s+@@/;
+const FENCE_OPEN_PATTERN = /^ {0,3}(?:(?<ticks>`{3,})[^`]*|(?<tildes>~{3,}).*)$/;
 /** Legacy `:::hunk …` opener. Triggers a migration error on read. */
 const LEGACY_HUNK_OPEN_PATTERN = /^:::hunk(\s|$)/;
 
@@ -897,6 +898,30 @@ function fnv1a64Hex(input: string): string {
 }
 
 /**
+ * If `lines[startIdx]` opens a fenced code block, return the index of the line
+ * that closes it; otherwise -1. As in CommonMark, the closing fence uses the
+ * same character, is at least as long, and carries no info string. A fence
+ * that is never closed is not treated as one, so that a stray ``` cannot
+ * swallow the rest of the tour.
+ *
+ * Mirrored in the CLI scripts (`scripts/*-change-tour.js`).
+ */
+export function findClosingFence(lines: readonly string[], startIdx: number): number {
+	const open = FENCE_OPEN_PATTERN.exec(lines[startIdx].replace(/\r$/, ''));
+	if (!open) {
+		return -1;
+	}
+	const fence = open.groups!.ticks ?? open.groups!.tildes;
+	const closePattern = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`);
+	for (let i = startIdx + 1; i < lines.length; i++) {
+		if (closePattern.test(lines[i])) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/**
  * Try to consume a `<details>`-wrapped hunk block starting at `lines[startIdx]`.
  * Returns null if the lines don't match the canonical shape, in which case
  * the caller should fall back to treating `lines[startIdx]` as text (the
@@ -1001,6 +1026,8 @@ function tryParseHunkBlock(
  * - `<details>`-wrapped diff blocks (see `tryParseHunkBlock` and `buildHunkBlock`)
  *   become hunk references
  * - Legacy `:::hunk …` directives throw a migration error
+ * - Fenced code blocks in the narration are text: nothing inside one is a
+ *   heading, a hunk or a directive, even a line such as `# a comment`
  * - Everything else is aggregated into text nodes
  */
 export function parseCodeTourMarkdown(text: string): CodeTourDocument {
@@ -1080,6 +1107,18 @@ export function parseCodeTourMarkdown(text: string): CodeTourDocument {
 				// tours gracefully shed the dead keys on next save.
 			}
 			i++;
+			continue;
+		}
+
+		// A fenced code block belongs to the narration as a whole. Lines that
+		// look like structure inside it (`# …` is a comment in many languages)
+		// must not be read as such.
+		const fenceEnd = findClosingFence(lines, i);
+		if (fenceEnd !== -1) {
+			pendingTextStartLine ??= lineNo;
+			pendingTextEndLine = fenceEnd + 1;
+			pendingTextLines.push(...lines.slice(i, fenceEnd + 1));
+			i = fenceEnd + 1;
 			continue;
 		}
 

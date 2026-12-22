@@ -78,6 +78,23 @@ function parseHunkAttributes(rest) {
 	return attrs;
 }
 
+/**
+ * If `lines[startIdx]` opens a fenced code block, return the index of the line
+ * that closes it; otherwise -1. Mirrors `findClosingFence` in
+ * src/github/codeTourMarkdown.ts: nothing inside a fenced code block of the
+ * narration is structure.
+ */
+function findClosingFence(lines, startIdx) {
+	const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(lines[startIdx].replace(/\r$/, ''));
+	if (!open) return -1;
+	const fence = open[1] || open[2];
+	const closePattern = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`);
+	for (let i = startIdx + 1; i < lines.length; i++) {
+		if (closePattern.test(lines[i])) return i;
+	}
+	return -1;
+}
+
 function parseTourHunks(text) {
 	const lines = text.split('\n');
 	const out = [];
@@ -91,6 +108,8 @@ function parseTourHunks(text) {
 	}
 
 	while (i < lines.length) {
+		const fenceEnd = findClosingFence(lines, i);
+		if (fenceEnd !== -1) { i = fenceEnd + 1; continue; }
 		if (!DETAILS_OPEN_RE.test(lines[i])) { i++; continue; }
 		let j = i + 1;
 		const skipBlanks = () => { while (j < lines.length && lines[j].trim() === '') j++; };

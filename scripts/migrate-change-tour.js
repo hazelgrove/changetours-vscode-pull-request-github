@@ -122,6 +122,23 @@ function buildDetailsBlock(attrs, patchLines, baseBlobPlaceholder) {
 }
 
 /**
+ * If `lines[startIdx]` opens a fenced code block, return the index of the line
+ * that closes it; otherwise -1. Mirrors `findClosingFence` in
+ * src/github/codeTourMarkdown.ts: nothing inside a fenced code block of the
+ * narration is structure.
+ */
+function findClosingFence(lines, startIdx) {
+	const open = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(lines[startIdx].replace(/\r$/, ''));
+	if (!open) return -1;
+	const fence = open[1] || open[2];
+	const closePattern = new RegExp(`^ {0,3}${fence[0]}{${fence.length},}\\s*$`);
+	for (let i = startIdx + 1; i < lines.length; i++) {
+		if (closePattern.test(lines[i])) return i;
+	}
+	return -1;
+}
+
+/**
  * Migrate one tour's text. Returns { migrated: string, hunkCount: number }.
  * Throws on structural problems that prevent a safe rewrite (e.g. unclosed
  * `:::hunk` blocks).
@@ -159,6 +176,13 @@ function migrateText(text) {
 
 	// ----- Body pass ---------------------------------------------------------
 	while (i < lines.length) {
+		const fenceEnd = findClosingFence(lines, i);
+		if (fenceEnd !== -1) {
+			out.push(...lines.slice(i, fenceEnd + 1));
+			i = fenceEnd + 1;
+			continue;
+		}
+
 		const openMatch = LEGACY_HUNK_OPEN_RE.exec(lines[i]);
 		if (!openMatch) {
 			out.push(lines[i]);
