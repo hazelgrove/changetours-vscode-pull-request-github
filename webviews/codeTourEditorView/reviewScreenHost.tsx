@@ -162,6 +162,7 @@ export function ReviewScreen(props: ReviewScreenProps) {
 				}
 				return toComment(await ask<IComment>('codeTourViewer.replyToThread', { threadId: thread.id, inReplyToCommentNodeId: first.graphNodeId, body }));
 			},
+			feedback: feedback => ask('codeTourViewer.giveFeedback', { feedback }),
 			// No `openLink`: VS Code itself follows links in a webview. No
 			// `loadLines`: there is no message for it yet.
 		}, { tour: doc, pullRequest, tourFile: tourFilePath, unavailable, appearance: themeOf(), memory: fromKeys(props.initialViewedKeys) });
@@ -216,6 +217,9 @@ export function ReviewScreen(props: ReviewScreenProps) {
 				break;
 			case 'codeTourViewer.replyPosted':
 				pending.current.get(message.requestId)?.resolve(message.comment);
+				break;
+			case 'codeTourViewer.feedbackKept':
+				pending.current.get(message.requestId)?.resolve(undefined);
 				break;
 			case 'codeTourViewer.commentError':
 				pending.current.get(message.requestId)?.reject(new Error(message.error ?? 'GitHub did not accept the comment.'));

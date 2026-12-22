@@ -163,6 +163,8 @@ export function registerCommands(
 				}
 
 				const activePR = folderManager.activePullRequest;
+				// Hunks count lines from 1, the editor from 0.
+				const line = Math.max(0, hunk.startLine - 1);
 
 				// If the hunk is associated with a PR and that PR is currently active, open the diff view through the PR to ensure comments are properly loaded and linked.
 				if (activePR && hunk.prNumber === activePR.number && hunk.prOwner === activePR.remote.owner && hunk.prRepo === activePR.remote.repositoryName) {
@@ -170,7 +172,7 @@ export function registerCommands(
 					const changeModel = changes.find(c => c.fileName === hunk.file);
 
 					if (changeModel) {
-						await PullRequestModel.openDiff(folderManager, activePR, changeModel, hunk.file, hunk.startLine, vscode.ViewColumn.Beside, true);
+						await PullRequestModel.openDiff(folderManager, activePR, changeModel, hunk.file, line, vscode.ViewColumn.Beside, true);
 						return;
 					}
 				}
@@ -182,8 +184,8 @@ export function registerCommands(
 
 				const options = {
 					selection: {
-						start: { line: hunk.startLine, character: 0 },
-						end: { line: hunk.endLine, character: 0 }
+						start: { line, character: 0 },
+						end: { line, character: 0 }
 					},
 					viewColumn: vscode.ViewColumn.Beside,
 					preview: true
@@ -1122,6 +1124,10 @@ export function registerCommands(
 			}
 			CodeTourEditorProvider.toggleDiffLayout(docUri);
 		})
+	);
+
+	context.subscriptions.push(
+		vscode.commands.registerCommand('pr.codeTourEditor.openFeedback', (uri?: unknown) => CodeTourEditorProvider.openFeedback(uri instanceof vscode.Uri ? uri : undefined))
 	);
 
 	context.subscriptions.push(

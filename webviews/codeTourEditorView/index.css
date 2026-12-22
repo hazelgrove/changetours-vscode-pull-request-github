@@ -1850,9 +1850,17 @@ h2 {
 	min-height: 0;
 }
 
+/* Low: the screen needs the height more, in a narrow column above all. */
 .viewer-pr-warning {
 	flex: 0 0 auto;
-	margin: 12px;
+	flex-wrap: wrap;
+	margin: 8px 12px;
+	padding: 6px 12px;
+	gap: 6px 12px;
+}
+
+.viewer-pr-warning > span {
+	flex: 1 1 180px;
 }
 
 .viewer-left,

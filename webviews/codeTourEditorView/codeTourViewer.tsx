@@ -52,12 +52,18 @@ interface ViewerCommentErrorMessage {
 	error?: string;
 }
 
+/** What the reader said of the tour is stored. */
+interface ViewerFeedbackKeptMessage {
+	command: 'codeTourViewer.feedbackKept';
+	requestId: string;
+}
+
 /** Forwarded by the extension after the user clicks Retry on a "threads"-kind rate-limit banner. Triggers the viewer to re-issue its `loadThreads` request. */
 interface ViewerRetryLoadThreadsMessage {
 	command: 'codeTourViewer.retryLoadThreads';
 }
 
-export type ViewerInboxPayload = ViewerLoadThreadsMessage | ViewerCommentPostedMessage | ViewerReplyPostedMessage | ViewerCommentErrorMessage | ViewerRetryLoadThreadsMessage;
+export type ViewerInboxPayload = ViewerLoadThreadsMessage | ViewerCommentPostedMessage | ViewerReplyPostedMessage | ViewerFeedbackKeptMessage | ViewerCommentErrorMessage | ViewerRetryLoadThreadsMessage;
 
 export interface ViewerInboxMessage {
 	ts: number;

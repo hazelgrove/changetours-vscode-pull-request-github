@@ -221,6 +221,7 @@
 	"command.pr.openCodeTourViewFromEditor.title": "Toggle Hunk Selector",
 	"command.pr.codeTourEditor.toggleEditMode.title": "Toggle Edit / Review Mode",
 	"command.pr.codeTourEditor.toggleDiffLayout.title": "Toggle Diff Layout (Inline / Side-by-Side)",
+	"command.pr.codeTourEditor.openFeedback.title": "Show Feedback on This Tour",
 	"command.pr.changeTourExcludeByPattern.title": "Exclude Files by Pattern",
 	"command.pr.editTourWithClaudeCode.title": "Edit with Claude Code (Terminal)",
 	"command.pr.updateTourWithClaudeCode.title": "Update with Claude Code (Terminal)",

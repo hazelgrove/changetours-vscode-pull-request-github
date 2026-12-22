@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 'use strict';
 
+import { Buffer } from 'buffer';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { appendExclusionMarker, appendWholeFileExclusionMarker, createHunkBlock, dropTourHunkNodes, editContentFingerprint, ExcludedHunkMarker, findTourHunksMatchingMarker, HunkReference, parseCodeTourMarkdown, removeExclusionMarker, removeWholeFileExclusionMarker, serializeCodeTourMarkdown, TourHunkNode } from './codeTourMarkdown';
@@ -133,6 +134,8 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 	// the user seeing a view → edit flash.
 	private static readonly _pendingInitialMode = new Map<string, 'view' | 'edit'>();
 	private _pendingWebviewEdits = new Map<string, number>();
+	/** One after the other: each writes the whole file. */
+	private _feedbackWritten: Promise<void> = Promise.resolve();
 	// Active assistant runs keyed by requestId so the webview's stop button can abort the matching run.
 	private _activeAssistantRuns = new Map<string, AbortController>();
 
@@ -776,6 +779,18 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 				return;
 			}
 
+			case 'codeTourViewer.giveFeedback': {
+				const { requestId, feedback } = message.args as { requestId: string; feedback: object };
+				try {
+					await this._keepFeedback(document.uri, feedback);
+					panel.webview.postMessage({ res: { command: 'codeTourViewer.feedbackKept', requestId } });
+				} catch (e) {
+					Logger.error(`Failed to keep feedback: ${formatError(e)}`, CodeTourEditorProvider.name);
+					panel.webview.postMessage({ res: { command: 'codeTourViewer.commentError', requestId, error: formatError(e) } });
+				}
+				return;
+			}
+
 			case 'codeTourEditor.requestChanges':
 				await this._sendChangesData(document, panel);
 				return;
@@ -924,6 +939,47 @@ export class CodeTourEditorProvider extends WebviewBase implements vscode.Custom
 			},
 		});
 		return true;
+	}
+
+	private _feedbackFile(tour: vscode.Uri): vscode.Uri {
+		const folder = this._extensionContext.storageUri ?? this._extensionContext.globalStorageUri;
+		return vscode.Uri.joinPath(folder, 'feedback', `${path.posix.basename(tour.path)}.jsonl`);
+	}
+
+	/**
+	 * Keep what the reader said of a tour (`x` and `X`): a line of JSON each, as
+	 * the server of the review screen's test page writes them. A later line
+	 * with the same `id` replaces an earlier one.
+	 */
+	private _keepFeedback(tour: vscode.Uri, feedback: object): Promise<void> {
+		const file = this._feedbackFile(tour);
+		const line = JSON.stringify({ type: 'said', at: new Date().toISOString(), tour: vscode.workspace.asRelativePath(tour), ...feedback }) + '\n';
+		const write = this._feedbackWritten.catch(() => { }).then(async () => {
+			let old: Uint8Array = new Uint8Array();
+			try {
+				old = await vscode.workspace.fs.readFile(file);
+			} catch (e) {
+				if (!(e instanceof vscode.FileSystemError) || e.code !== 'FileNotFound') {
+					throw e;
+				}
+			}
+			await vscode.workspace.fs.writeFile(file, Buffer.concat([old, Buffer.from(line)]));
+		});
+		this._feedbackWritten = write;
+		return write;
+	}
+
+	/** Open the file with what was said of the tour that is open, or of `uri`. */
+	public static async openFeedback(uri: vscode.Uri | undefined = CodeTourEditorProvider.activeDocumentTracker?.uri): Promise<void> {
+		const provider = CodeTourEditorProvider._instance;
+		if (!provider || !uri) {
+			return;
+		}
+		try {
+			await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(provider._feedbackFile(uri)));
+		} catch {
+			vscode.window.showInformationMessage(vscode.l10n.t('Nothing was said about this tour yet. In the review screen, x says that something wasted your attention, X that something is missing.'));
+		}
 	}
 
 	private _sendDocumentToWebview(webview: vscode.Webview, document: vscode.TextDocument): void {

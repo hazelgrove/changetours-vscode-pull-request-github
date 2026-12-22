@@ -155,6 +155,7 @@ function Root() {
 					return;
 				case 'codeTourViewer.commentPosted':
 				case 'codeTourViewer.replyPosted':
+				case 'codeTourViewer.feedbackKept':
 				case 'codeTourViewer.commentError':
 					setViewerInbox({ ts: Date.now(), message });
 					return;
