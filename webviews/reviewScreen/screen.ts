@@ -1,0 +1,1568 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Hannah Potter. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import { type ChangeContext, ChangeView, codeBlock, Drawer, LINE } from './change';
+import { type Draft, threadElement, writer } from './comments';
+import { h, icon, plural, scopeOf } from './dom';
+import { type Example, liveExample, parseInfo } from './example';
+import type { Appearance, Layout, MountedReview, ReviewData, ReviewHost, ReviewMemory, ReviewThread, SavedPosition, Side } from './host';
+import { helpDialog, KEYS } from './keys';
+import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
+import {
+	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isTests, isViewed, leadOf, markSet, type Passage,
+	type Place, progressOf, type Review, savePlace, type Section,
+} from './model';
+import { plotData, plotFigure } from './plot';
+import { searchDialog } from './search';
+
+/** Where the eye reads: this far below the top of the screen. */
+const TOP = 20;
+const EYE = 90;
+/** Below this width text and code share one column. */
+const NARROW = 900;
+/** From this width the outline stands beside them. */
+const WIDE = 1160;
+
+type View = 'tour' | 'files';
+
+/** An element the reading position can be at. */
+interface Stop { el: HTMLElement; passage: Passage }
+
+export class Screen implements MountedReview {
+	private readonly root: HTMLElement;
+	private readonly bar: HTMLElement;
+	private readonly outline = h('nav', { class: 'ctr-outline', 'aria-label': 'Outline' });
+	private readonly scroller = h('main', { class: 'ctr-scroll', tabindex: -1 });
+	private readonly page = h('div', { class: 'ctr-page' });
+	private readonly status = h('div', { class: 'ctr-sr', role: 'status' });
+	private readonly placeButton: HTMLButtonElement;
+	private readonly progress = h('span', { class: 'ctr-progress' });
+	private readonly progressLine = h('i', {});
+	private readonly tabs: Record<View, HTMLButtonElement>;
+	private readonly layoutButton: HTMLButtonElement;
+	private readonly drawer: Drawer;
+	private readonly resize: ResizeObserver;
+	private readonly dark = window.matchMedia('(prefers-color-scheme: dark)');
+
+	private data: ReviewData;
+	private review: Review;
+	private viewed: Set<string>;
+	private layout: Layout;
+	private keysOn: boolean;
+	private view: View = 'tour';
+	private place: Place = { passage: 0 };
+	/** In All changes: the file and the change in it. */
+	private file = 0;
+	private fileChange?: Change;
+	private history: { view: View; saved?: SavedPosition; file: number; fileChange?: Change; top: number }[] = [];
+
+	private stops: Stop[] = [];
+	private fileStops: HTMLElement[] = [];
+	private views = new Map<Change, ChangeView>();
+	private examples: Example[] = [];
+	private plots: { unmount(): void }[] = [];
+	private marks: (() => void)[] = [];
+	private readonly opened = new Map<string, Set<number>>();
+	private readonly toggled = new Map<string, boolean>();
+	private readonly drafts = new Map<string, Draft>();
+	private readonly ctx: ChangeContext;
+	private readonly links: LinkActions;
+	private dialog?: HTMLDialogElement;
+	private expectedTop = -1;
+	private frame = 0;
+	private timer?: ReturnType<typeof setTimeout>;
+	private single = false;
+
+	constructor(container: HTMLElement, private readonly host: ReviewHost, initial: ReviewData) {
+		this.data = { ...initial };
+		this.review = buildReview(this.data);
+		this.viewed = markSet(initial.memory?.viewed ?? [], this.review);
+		this.layout = initial.memory?.layout ?? 'auto';
+		this.keysOn = initial.memory?.keys ?? true;
+		this.links = { follow: href => this.follow(href) };
+
+		const short = (long: string, rest: string) => h('span', {}, long, h('span', { class: 'ctr-long' }, rest));
+		const tab = (view: View, label: string | Node) => h('button', { type: 'button', title: view === 'files' ? 'All changes (a)' : 'The tour (a)', on: { click: () => this.show(view) } }, label);
+		this.tabs = { tour: tab('tour', 'Tour'), files: tab('files', short('All', ' changes')) };
+		this.placeButton = h('button', { type: 'button', class: 'ctr-place', title: 'Back to this paragraph', on: { click: () => this.goHere() } });
+		this.layoutButton = h('button', { type: 'button', class: 'ctr-tool', on: { click: () => this.toggleLayout() } });
+		this.bar = h('header', { class: 'ctr-bar' },
+			h('button', { type: 'button', class: 'ctr-tool ctr-outline-button', title: 'Outline (s)', 'aria-label': 'Outline', on: { click: () => this.toggleOutline() } }, icon('outline')),
+			this.placeButton,
+			this.progress,
+			h('div', { class: 'ctr-tabs', role: 'group', 'aria-label': 'View' }, this.tabs.tour, this.tabs.files),
+			h('button', { type: 'button', class: 'ctr-tool', title: 'Find (/)', 'aria-label': 'Find', on: { click: () => this.find() } }, icon('search')),
+			this.layoutButton,
+			h('button', { type: 'button', class: 'ctr-tool ctr-help-button', title: 'Keys (?)', 'aria-label': 'Keys', on: { click: () => this.help() } }, '?'),
+			h('div', { class: 'ctr-progress-line', 'aria-hidden': 'true' }, this.progressLine),
+		);
+		this.scroller.append(this.page);
+		this.root = h('div', { class: 'ctr' }, this.bar, h('div', { class: 'ctr-body' }, this.outline, this.scroller), this.status);
+		this.applyAppearance();
+		container.append(this.root);
+
+		this.drawer = new Drawer(this.scroller);
+		const screen = this;
+		this.ctx = {
+			host, drawer: this.drawer, links: this.links, opened: this.opened,
+			get viewed() { return screen.viewed; },
+			threads: () => this.data.threads ?? [],
+			unavailable: () => this.data.unavailable ?? {},
+			draftFor: c => this.drafts.get(this.draftKey(c)),
+			setDraft: (c, d) => this.setDraft(c, d),
+			posted: t => this.setThreads([...this.data.threads ?? [], t]),
+			replied: () => this.setThreads([...this.data.threads ?? []]),
+			setViewed: (changes, on) => this.setViewed(changes.flatMap(c => c.marks), on),
+			openFile: (c, row) => this.openFile(c, row),
+		};
+
+		this.single = this.isSingle();
+		this.applyLayout();
+		this.draw();
+		const saved = initial.memory?.position;
+		const place = findPlace(this.review, saved);
+		if (saved && place) {
+			this.goTo(place, { offset: saved.offset });
+		} else {
+			this.setPlace({ passage: 0, change: this.review.passages[0]?.changes[0] });
+		}
+
+		this.scroller.addEventListener('scroll', this.onScroll, { passive: true });
+		this.scroller.addEventListener('pointerdown', this.onPointerDown);
+		this.scroller.addEventListener('click', this.onClick);
+		document.addEventListener('keydown', this.onKey);
+		window.addEventListener('pagehide', this.flush);
+		this.dark.addEventListener('change', this.onDark);
+		this.resize = new ResizeObserver(() => this.onResize());
+		this.resize.observe(this.root);
+	}
+
+	// ------------------------------------------------------------ interface
+
+	update(changes: Partial<Omit<ReviewData, 'memory'>>): void {
+		const keys = Object.keys(changes) as (keyof typeof changes)[];
+		const rebuild = keys.some(k => (k === 'tour' || k === 'pullRequest') && changes[k] !== this.data[k]);
+		const redraw = rebuild || keys.some(k => (k === 'unavailable' || k === 'tourFile') && JSON.stringify(changes[k]) !== JSON.stringify(this.data[k]));
+		const saved = savePlace(this.review, this.place, this.offsetOfPlace());
+		const top = this.scroller.scrollTop;
+		const file = this.review.files[this.file]?.file;
+		const edit = this.fileChange?.edit;
+		Object.assign(this.data, changes);
+		if (rebuild) {
+			this.review = buildReview(this.data);
+			this.viewed = markSet(this.viewed, this.review);
+			this.place = findPlace(this.review, saved) ?? { passage: 0 };
+			this.file = Math.max(0, this.review.files.findIndex(f => f.file === file));
+			this.fileChange = this.review.files[this.file]?.changes.find(c => c.edit === edit);
+			this.history = [];
+		}
+		if (redraw) {
+			this.draw();
+			if (this.view === 'tour') {
+				if (rebuild) {
+					this.goTo(this.place, { offset: saved?.offset, quiet: true });
+				} else {
+					this.scrollTo(top);
+				}
+			} else {
+				this.scrollTo(top);
+			}
+			this.save();
+		} else if (keys.includes('threads')) {
+			this.setThreads(this.data.threads ?? []);
+		}
+		if (keys.includes('appearance')) {
+			this.applyAppearance();
+			this.examples.forEach(e => e.setAppearance(this.appearance()));
+		}
+	}
+
+	unmount(): void {
+		this.flush();
+		cancelAnimationFrame(this.frame);
+		document.removeEventListener('keydown', this.onKey);
+		window.removeEventListener('pagehide', this.flush);
+		this.dark.removeEventListener('change', this.onDark);
+		this.resize.disconnect();
+		this.stopAsides();
+		this.drawer.stop();
+		this.dialog?.close();
+		this.root.remove();
+	}
+
+	// ------------------------------------------------------------ appearance
+
+	private appearance(): Appearance {
+		return this.data.appearance ?? (this.dark.matches ? 'dark' : 'light');
+	}
+
+	private applyAppearance(): void {
+		this.root.dataset.appearance = this.data.appearance ?? 'auto';
+	}
+
+	private readonly onDark = () => {
+		if (!this.data.appearance) {
+			this.examples.forEach(e => e.setAppearance(this.appearance()));
+		}
+	};
+
+	private isSingle(): boolean {
+		return this.layout === 'single' || this.root.clientWidth < NARROW;
+	}
+
+	private applyLayout(): void {
+		const width = this.root.clientWidth;
+		this.root.classList.toggle('is-single', this.single);
+		this.root.classList.toggle('is-narrow', width < NARROW);
+		this.root.classList.toggle('is-wide', width >= WIDE);
+		const label = this.layout === 'single' ? 'Text beside the code (l)' : 'Text and code in one column (l)';
+		this.layoutButton.title = label;
+		this.layoutButton.setAttribute('aria-label', label);
+		this.layoutButton.replaceChildren(icon(this.layout === 'single' ? 'columns' : 'column'));
+	}
+
+	private onResize(): void {
+		const single = this.isSingle();
+		const offset = this.offsetOfPlace();
+		const changed = single !== this.single;
+		this.single = single;
+		this.applyLayout();
+		this.fitText();
+		if (changed && this.view === 'tour') {
+			this.goTo(this.place, { offset, quiet: true });
+		}
+	}
+
+	private toggleLayout(): void {
+		this.layout = this.layout === 'single' ? 'auto' : 'single';
+		const offset = this.offsetOfPlace();
+		this.single = this.isSingle();
+		this.applyLayout();
+		this.fitText();
+		if (this.view === 'tour') {
+			this.goTo(this.place, { offset, quiet: true });
+		}
+		this.save();
+	}
+
+	private toggleOutline(open?: boolean): void {
+		if (this.root.classList.contains('is-wide')) {
+			this.root.classList.toggle('no-outline', open === undefined ? undefined : !open);
+		} else {
+			this.root.classList.toggle('show-outline', open);
+			if (this.root.classList.contains('show-outline')) {
+				(this.outline.querySelector<HTMLElement>('[aria-current]') ?? this.outline.querySelector('button'))?.focus();
+			}
+		}
+	}
+
+	// ------------------------------------------------------------ drawing
+
+	private stopAsides(): void {
+		this.examples.forEach(e => e.unmount());
+		this.plots.forEach(p => p.unmount());
+		this.examples = [];
+		this.plots = [];
+	}
+
+	private draw(): void {
+		this.stopAsides();
+		this.drawer.forget(this.page);
+		this.views.clear();
+		this.stops = [];
+		this.fileStops = [];
+		this.marks = [];
+		this.root.dataset.view = this.view;
+		for (const v of ['tour', 'files'] as View[]) {
+			this.tabs[v].setAttribute('aria-pressed', String(v === this.view));
+		}
+		if (this.view === 'tour') {
+			this.drawTour();
+			this.drawOutline();
+		} else {
+			this.drawFiles();
+			this.drawFileList();
+		}
+		this.fitText();
+		this.refreshMarks();
+	}
+
+	private drawTour(): void {
+		const { review } = this;
+		const out: HTMLElement[] = [];
+		const { doc } = review;
+		// Prose before the first section opens the tour, beside the story in short.
+		const intro: Passage[] = [];
+		for (const x of review.order) {
+			if ('title' in x || x.changes.length > 0 || x.asides.length > 0) {
+				break;
+			}
+			intro.push(x);
+		}
+		const files = new Set(review.changes.map(c => c.hunk.file)).size;
+		const added = review.files.reduce((n, f) => n + f.added, 0);
+		const removed = review.files.reduce((n, f) => n + f.removed, 0);
+		const where = doc.prOwner && doc.prRepo && doc.prNumber ? `${doc.prOwner}/${doc.prRepo}#${doc.prNumber}` : undefined;
+		const link = where && this.link(`https://github.com/${doc.prOwner}/${doc.prRepo}/pull/${doc.prNumber}`, where);
+		out.push(h('section', { class: 'ctr-row ctr-opening' },
+			h('div', { class: 'ctr-text' },
+				h('h1', {}, doc.title),
+				review.changes.length > 0 && h('p', { class: 'ctr-dim ctr-meta' }, link, link && ' · ', `${plural(review.changes.length, 'change')} in ${plural(files, 'file')} · `, h('span', { class: 'ctr-plus' }, `+${added.toLocaleString('en')}`), ' ', h('span', { class: 'ctr-minus' }, `\u2212${removed.toLocaleString('en')}`)),
+				review.error && h('p', { class: 'ctr-error', role: 'alert' }, review.error),
+				this.notice(),
+				...intro.map(p => this.passageText(p, 'ctr-stop')),
+			),
+			this.story(),
+		));
+		for (const x of review.order.slice(intro.length)) {
+			out.push('title' in x ? this.sectionHead(x) : this.passageRow(x));
+		}
+		out.push(this.ending());
+		this.page.replaceChildren(...out);
+		this.applyFolding();
+	}
+
+	private link(url: string, text: string): HTMLElement {
+		const a = h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, text);
+		a.addEventListener('click', e => {
+			if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+				if (this.follow(url)) {
+					e.preventDefault();
+				}
+			}
+		});
+		return a;
+	}
+
+	/** What the pull request did since the tour was written. */
+	private notice(): HTMLElement | undefined {
+		const { stale, missing } = this.review;
+		if (stale.length === 0 && missing.length === 0) {
+			return undefined;
+		}
+		return h('p', { class: 'ctr-notice' },
+			stale.length > 0 && h('span', {}, `${plural(stale.length, 'change')} in this tour ${stale.length === 1 ? 'is' : 'are'} different in the pull request now. `),
+			stale.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.goTo({ passage: stale[0].passage!.index, change: stale[0] }, { change: true })) } }, 'Go to the first'),
+			stale.length > 0 && missing.length > 0 && ' ',
+			missing.length > 0 && h('span', {}, `${plural(missing.length, 'change')} of the pull request ${missing.length === 1 ? 'is' : 'are'} not in the tour. `),
+			missing.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing() } }, 'Show'),
+			this.host.refresh && ' ',
+			this.host.refresh && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.host.refresh!() } }, 'Check again'),
+		);
+	}
+
+	private goToMissing(): void {
+		this.jump(() => this.showInFiles(this.review.missing[0]));
+	}
+
+	/** Headings and first sentences: the tour in a page. */
+	private story(): HTMLElement | undefined {
+		const top = this.review.sections;
+		if (top.length === 0) {
+			return undefined;
+		}
+		return h('div', { class: 'ctr-code' }, h('ol', { class: 'ctr-story', 'aria-label': 'The tour in short' }, ...top.map(s => {
+			const lead = s.passages.map(leadOf).find(l => l.length > 0) ?? [];
+			const button = h('button', { type: 'button', on: { click: () => this.jump(() => this.goToSection(s)) } }, renderInline(s.title));
+			return h('li', { class: `depth-${Math.min(s.depth, 3)}` }, button, lead.length > 0 && h('p', {}, renderInline(lead)));
+		})));
+	}
+
+	private sectionHead(s: Section): HTMLElement {
+		const passages = allPassages(s);
+		const level = Math.min(6, s.depth + 2) as 2 | 3 | 4 | 5 | 6;
+		const check = h('input', { type: 'checkbox', title: 'Section viewed (Shift+V)', 'aria-label': `Section viewed: ${s.titleText}`, on: { change: () => this.setSectionViewed(s, check.checked) } });
+		this.marks.push(() => {
+			const p = progressOf(passages, this.viewed);
+			check.checked = p.of > 0 && p.done === p.of;
+			check.indeterminate = p.done > 0 && p.done < p.of;
+		});
+		const other = s.depth === 0 && passages[0] && counterpart(this.review, passages.find(p => p.changes.length > 0 && !isTests(p)) ?? passages[0]);
+		const tests = other && isTests(other) && h('button', { type: 'button', class: 'ctr-quiet ctr-tests', title: 'Go to the tests (t)', on: { click: () => this.jump(() => this.goTo({ passage: other.index, change: other.changes[0] })) } }, 'Tests');
+		const count = passages.reduce((n, p) => n + p.changes.length, 0);
+		const fold = h('button', { type: 'button', class: 'ctr-fold ctr-section-fold', on: { click: () => this.toggleSection(s) } }, count > 0 ? `Show ${plural(count, 'change')}` : 'Show the text');
+		const head = h('header', { class: `ctr-row ctr-head depth-${Math.min(s.depth, 3)}`, tabindex: -1 },
+			h('div', { class: 'ctr-text' },
+				h(`h${level}`, {}, h('button', { type: 'button', class: 'ctr-head-toggle', 'aria-label': 'Fold the section', title: 'Fold or open the section', on: { click: () => this.toggleSection(s) } }, icon('chevron')), renderInline(s.title)),
+				passages.length > 0 && h('label', { class: 'ctr-check' }, check),
+				tests, fold,
+			),
+		);
+		head.dataset.s = String(s.index);
+		return head;
+	}
+
+	private passageText(p: Passage, extra = ''): HTMLElement {
+		const el = h('div', { class: `ctr-passage ${extra}`, tabindex: -1 });
+		el.dataset.p = String(p.index);
+		el.append(renderBlocks(p.prose, this.links));
+		const { host, data } = this;
+		if (host.postComment && data.tourFile && p.source) {
+			const off = data.unavailable?.comments;
+			el.append(h('button', { type: 'button', class: 'ctr-tool ctr-on-text', disabled: !!off, title: off ?? 'Comment on this paragraph (Shift+C)', 'aria-label': 'Comment on this paragraph', on: { click: () => this.commentOnText(p) } }, icon('comment')));
+		}
+		const talk = h('div', { class: 'ctr-talk' });
+		el.append(talk);
+		this.drawTextThreads(p, talk);
+		if (extra) {
+			this.stops.push({ el, passage: p });
+		}
+		return el;
+	}
+
+	private drawTextThreads(p: Passage, talk: HTMLElement): void {
+		const { tourFile, threads = [] } = this.data;
+		const mine = tourFile && p.source ? threads.filter(t => t.file === tourFile && t.side === 'new' && t.endLine >= p.source!.startLine && t.endLine <= p.source!.endLine + 1) : [];
+		talk.replaceChildren(...mine.map(t => threadElement(t, this.ctx)));
+	}
+
+	private passageRow(p: Passage): HTMLElement {
+		const text = this.passageText(p);
+		if (p.prose.length === 0 && p.changes.length > 0) {
+			text.classList.add('is-silent');
+			text.prepend(h('p', { class: 'ctr-dim' }, 'No text for ' + (p.changes.length === 1 ? 'this change.' : `these ${p.changes.length} changes.`)));
+		}
+		const side: Node[] = p.asides.map(a => this.aside(a.block));
+		let file = '';
+		for (const c of p.changes) {
+			const view = new ChangeView(c, this.ctx, { showPath: c.hunk.file !== file, folded: c.hunk.defaultCollapsed });
+			file = c.hunk.file;
+			this.views.set(c, view);
+			this.marks.push(() => view.refreshMark());
+			side.push(view.element);
+		}
+		const row = h('section', { class: `ctr-row${side.length === 0 ? ' is-prose' : ''}`, tabindex: -1 },
+			h('div', { class: 'ctr-text' }, h('div', { class: 'ctr-stick' }, text)),
+			side.length > 0 && h('div', { class: 'ctr-code' }, ...side),
+		);
+		this.stops.push({ el: row, passage: p });
+		return row;
+	}
+
+	private aside(block: Passage['asides'][number]['block']): HTMLElement {
+		if (block.t === 'table') {
+			const table = renderTable(block, this.links);
+			const data = block.plot && plotData(block);
+			if (!data) {
+				return table;
+			}
+			const figure = plotFigure(data, table);
+			this.plots.push(figure);
+			return figure.element;
+		}
+		const info = parseInfo(block.info);
+		const code = codeBlock(block.text, info.language);
+		if (!info.flags.live || !this.host.renderExample) {
+			return code;
+		}
+		const example = liveExample(this.host, block.text, info, code, this.appearance(), () => this.scroller.focus({ preventScroll: true }));
+		this.examples.push(example);
+		this.drawer.watch(example.element, () => example.load());
+		return example.element;
+	}
+
+	private ending(): HTMLElement {
+		const { leftOut, missing } = this.review;
+		const next = h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.nextUnviewed() } }, 'Go to the next one not viewed');
+		const line = h('p', {});
+		this.marks.push(() => {
+			const { done, of } = this.total();
+			line.textContent = of === 0 ? 'The end.' : done === of ? 'You have viewed every change in this tour.' : `You have viewed ${done} of ${plural(of, 'change')}. `;
+			if (done < of) {
+				line.append(next);
+			}
+		});
+		const rows = leftOut.map(l => {
+			const { marker, count, files } = l;
+			const where = marker.startLine !== undefined && marker.endLine !== undefined && marker.endLine > 0 ? `, lines ${marker.startLine}\u2013${marker.endLine}` : '';
+			const target = files[0] && this.review.files.find(f => f.file === files[0]);
+			return h('li', {},
+				target ? h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.showFile(target)) } }, h('code', {}, marker.file)) : h('code', {}, marker.file),
+				where, count !== undefined && count > 0 && h('span', { class: 'ctr-dim' }, ` ${plural(count, 'change')}`),
+				h('p', { class: marker.reason ? '' : 'ctr-dim' }, marker.reason ?? 'No reason given.'),
+			);
+		});
+		return h('section', { class: 'ctr-row ctr-ending is-prose' }, h('div', { class: 'ctr-text' },
+			line,
+			(rows.length > 0 || missing.length > 0) && h('h2', {}, 'Not in this tour'),
+			rows.length > 0 && h('ul', { class: 'ctr-left-out' }, ...rows),
+			missing.length > 0 && h('p', {}, `${plural(missing.length, 'change')} the tour says nothing about. `, h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing() } }, 'Show')),
+		));
+	}
+
+	/** Text taller than the screen sticks with its end, not its beginning. */
+	private fitText(): void {
+		if (this.view !== 'tour' || this.single) {
+			return;
+		}
+		const room = this.scroller.clientHeight;
+		const sticks = [...this.page.querySelectorAll<HTMLElement>('.ctr-stick')];
+		const heights = sticks.map(s => s.offsetHeight);
+		sticks.forEach((s, i) => { s.style.top = `${Math.min(TOP, room - heights[i] - TOP)}px`; });
+	}
+
+	private drawOutline(): void {
+		const items = this.review.sections.map(s => {
+			const count = h('span', { class: 'ctr-dim' });
+			const button = h('button', { type: 'button', class: `depth-${Math.min(s.depth, 3)}`, on: { click: () => { this.toggleOutline(false); this.jump(() => this.goToSection(s)); } } }, h('span', {}, s.titleText), count);
+			button.dataset.s = String(s.index);
+			const passages = allPassages(s);
+			this.marks.push(() => {
+				const { done, of } = progressOf(passages, this.viewed);
+				count.textContent = of === 0 ? '' : done === of ? '✓' : done > 0 ? `${done}/${of}` : String(of);
+				count.setAttribute('aria-label', done === of ? 'viewed' : `${done} of ${of} viewed`);
+				button.classList.toggle('is-done', of > 0 && done === of);
+			});
+			return h('li', {}, button);
+		});
+		const start = h('button', { type: 'button', on: { click: () => { this.toggleOutline(false); this.jump(() => this.goStart()); } } }, h('span', {}, 'Start'));
+		start.dataset.s = '-1';
+		this.outline.setAttribute('aria-label', 'Outline');
+		this.outline.replaceChildren(h('ol', {}, h('li', {}, start), ...items));
+	}
+
+	// ------------------------------------------------------------ all changes
+
+	private drawFiles(): void {
+		const { files } = this.review;
+		const out = files.map(f => {
+			const marks = f.changes.flatMap(c => c.marks);
+			const check = h('input', { type: 'checkbox', title: 'File viewed (Shift+V)', 'aria-label': `File viewed: ${f.file}`, on: { change: () => this.setViewed(marks, check.checked) } });
+			this.marks.push(() => {
+				const done = marks.filter(m => this.viewed.has(m)).length;
+				check.checked = marks.length > 0 && done === marks.length;
+				check.indeterminate = done > 0 && done < marks.length;
+			});
+			const slash = f.file.lastIndexOf('/') + 1;
+			const body = h('div', { class: 'ctr-file-body' });
+			const toggle = h('button', { type: 'button', class: 'ctr-head-toggle', 'aria-label': 'Fold the file', title: 'Fold or open the file', on: { click: () => fold(!body.hidden) } }, icon('chevron'));
+			const fold = (on: boolean) => {
+				body.hidden = on;
+				this.toggled.set(f.file, on);
+				toggle.setAttribute('aria-expanded', String(!on));
+			};
+			for (const c of f.changes) {
+				const view = new ChangeView(c, this.ctx, { showPath: false, note: this.whereabouts(c) });
+				this.views.set(c, view);
+				this.marks.push(() => view.refreshMark());
+				body.append(view.element);
+			}
+			if (f.changes.length === 0) {
+				body.append(h('p', { class: 'ctr-dim ctr-none' }, f.leftOut ? `Left out of the tour${f.leftOut.reason ? `: ${f.leftOut.reason}` : '.'}` : 'No text to show: renamed only, binary or too large.'));
+			}
+			fold(this.toggled.get(f.file) ?? (marks.length > 0 && marks.every(m => this.viewed.has(m))));
+			const el = h('section', { class: 'ctr-file', tabindex: -1, 'aria-label': f.file },
+				h('header', { class: 'ctr-file-head' }, toggle, h('label', { class: 'ctr-check' }, check),
+					h('h2', { title: f.file }, h('span', { class: 'ctr-dir' }, h('bdi', {}, f.file.slice(0, slash))), h('span', { class: 'ctr-name' }, f.file.slice(slash))),
+					h('span', { class: 'ctr-count' }, f.added > 0 && h('span', { class: 'ctr-plus' }, `+${f.added}`), f.removed > 0 && h('span', { class: 'ctr-minus' }, `\u2212${f.removed}`)),
+					f.previousFile && f.previousFile !== f.file && h('span', { class: 'ctr-dim ctr-from' }, `was ${f.previousFile}`),
+				), body);
+			this.fileStops.push(el);
+			return el;
+		});
+		this.page.replaceChildren(...out, ...(files.length === 0 ? [h('p', { class: 'ctr-dim' }, 'There are no changes.')] : []));
+	}
+
+	/** From a hunk back to its places in the tour, or why it has none. */
+	private whereabouts(c: Change): Node | undefined {
+		if (c.places.length === 0) {
+			return h('span', { class: 'ctr-where' }, c.leftOut ? `Left out of the tour${c.leftOut.reason ? `: ${c.leftOut.reason}` : '.'}` : 'Not in the tour.');
+		}
+		const seen = new Set<Passage>();
+		const links = c.places.filter(p => !seen.has(p.passage!) && seen.add(p.passage!)).map(p => h('button', {
+			type: 'button', class: 'ctr-link', title: inlineText(leadOf(p.passage!)) || undefined, on: { click: () => this.jump(() => this.goTo({ passage: p.passage!.index, change: p })) }
+		}, p.passage!.section?.titleText ?? 'Start'));
+		return h('span', { class: 'ctr-where' }, 'In the tour: ', ...links.flatMap((l, i) => i > 0 ? [', ', l] : [l]));
+	}
+
+	private drawFileList(): void {
+		const items: HTMLElement[] = [];
+		let dir: string | undefined;
+		this.review.files.forEach((f, i) => {
+			const slash = f.file.lastIndexOf('/') + 1;
+			if (f.file.slice(0, slash) !== dir) {
+				dir = f.file.slice(0, slash);
+				items.push(h('li', { class: 'ctr-outline-dir', title: dir }, h('bdi', {}, dir || './')));
+			}
+			const marks = f.changes.flatMap(c => c.marks);
+			const count = h('span', { class: 'ctr-dim' });
+			const button = h('button', { type: 'button', title: f.file, on: { click: () => { this.toggleOutline(false); this.goToFile(i); } } }, h('span', {}, f.file.slice(slash)), count);
+			button.dataset.f = String(i);
+			this.marks.push(() => {
+				const done = marks.length > 0 && marks.every(m => this.viewed.has(m));
+				count.textContent = done ? '✓' : marks.length > 1 ? String(marks.length) : '';
+				button.classList.toggle('is-done', done);
+			});
+			items.push(h('li', {}, button));
+		});
+		this.outline.setAttribute('aria-label', 'Files');
+		this.outline.replaceChildren(h('ol', { class: 'is-files' }, ...items));
+	}
+
+	// ------------------------------------------------------------ sections
+
+	private isFolded(s: Section): boolean {
+		return this.toggled.get(s.id) ?? s.folded;
+	}
+
+	/** The outermost folded section a passage is in. */
+	private foldedAround(p: Passage): Section | undefined {
+		let out: Section | undefined;
+		for (let s = p.section; s; s = s.parent) {
+			if (this.isFolded(s)) {
+				out = s;
+			}
+		}
+		return out;
+	}
+
+	private headOf(s: Section): HTMLElement {
+		return this.page.querySelector<HTMLElement>(`.ctr-head[data-s="${s.index}"]`)!;
+	}
+
+	private applyFolding(): void {
+		for (const stop of this.stops) {
+			stop.el.hidden = !!this.foldedAround(stop.passage);
+		}
+		for (const s of this.review.sections) {
+			const head = this.headOf(s);
+			const folded = this.isFolded(s);
+			head.classList.toggle('is-folded', folded);
+			head.querySelector('.ctr-head-toggle')!.setAttribute('aria-expanded', String(!folded));
+			let hidden = false;
+			for (let p = s.parent; p; p = p.parent) {
+				hidden ||= this.isFolded(p);
+			}
+			head.hidden = hidden;
+		}
+	}
+
+	private toggleSection(s: Section, folded = !this.isFolded(s)): void {
+		const head = this.headOf(s);
+		const before = head.getBoundingClientRect().top;
+		this.toggled.set(s.id, folded);
+		this.applyFolding();
+		this.fitText();
+		this.scrollTo(this.scroller.scrollTop + head.getBoundingClientRect().top - before);
+	}
+
+	/** Open whatever hides a passage. */
+	private unfoldAround(p: Passage): void {
+		let any = false;
+		for (let s = p.section; s; s = s.parent) {
+			if (this.isFolded(s)) {
+				this.toggled.set(s.id, false);
+				any = true;
+			}
+		}
+		if (any) {
+			this.applyFolding();
+			this.fitText();
+		}
+	}
+
+	// ------------------------------------------------------------ position
+
+	private elementOf(p: Passage): HTMLElement {
+		const folded = this.foldedAround(p);
+		return folded ? this.headOf(folded) : this.stops[p.index].el;
+	}
+
+	/** The headings directly above a passage, which belong in view with it. */
+	private leadingHead(p: Passage): HTMLElement | undefined {
+		const { order } = this.review;
+		let i = order.indexOf(p) - 1;
+		while (i > 0 && 'title' in order[i] && 'title' in order[i - 1]) {
+			i--;
+		}
+		const s = order[i];
+		if (!s || !('title' in s)) {
+			return undefined;
+		}
+		const head = this.headOf(s);
+		return head.hidden ? undefined : head;
+	}
+
+	private topOf(el: HTMLElement): number {
+		return el.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+	}
+
+	private offsetOfPlace(): number {
+		const p = this.review.passages[this.place.passage];
+		return p && this.view === 'tour' && this.stops.length > 0 ? this.topOf(this.elementOf(p)) : TOP;
+	}
+
+	private scrollTo(top: number): void {
+		this.scroller.scrollTop = top;
+		this.expectedTop = this.scroller.scrollTop;
+	}
+
+	private readonly onScroll = () => {
+		if (Math.abs(this.scroller.scrollTop - this.expectedTop) < 1.5) {
+			return;
+		}
+		this.expectedTop = -1;
+		if (this.frame === 0) {
+			this.frame = requestAnimationFrame(() => {
+				this.frame = 0;
+				this.locate();
+			});
+		}
+	};
+
+	/** The last of `list` that starts above the eye. Its tops ascend. */
+	private atEye(list: HTMLElement[]): number {
+		let lo = 0;
+		let hi = list.length - 1;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (this.topOf(list[mid]) <= EYE) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return lo;
+	}
+
+	/** Set the position to what the reader scrolled to. */
+	private locate(): void {
+		if (this.view === 'files') {
+			if (this.fileStops.length > 0) {
+				this.file = this.atEye(this.fileStops);
+				const { changes } = this.review.files[this.file];
+				const body = this.fileStops[this.file].querySelector<HTMLElement>('.ctr-file-body')!;
+				this.fileChange = body.hidden ? changes[0] : changes[this.atEye(changes.map(c => this.views.get(c)!.element))];
+				this.showPlace();
+			}
+			return;
+		}
+		// Of a folded section only the head is there; its first passage stands for it.
+		const list: { el: HTMLElement; passage: Passage }[] = [];
+		let last: HTMLElement | undefined;
+		for (const s of this.stops) {
+			const el = s.el.hidden ? this.elementOf(s.passage) : s.el;
+			if (el !== last) {
+				list.push({ el, passage: s.passage });
+			}
+			last = el;
+		}
+		if (list.length === 0) {
+			return;
+		}
+		const { passage, el } = list[this.atEye(list.map(x => x.el))];
+		const views = passage.changes.map(c => this.views.get(c)!.element);
+		const change = passage.changes[el.hidden || views.length === 0 ? 0 : this.atEye(views)];
+		this.setPlace({ passage: passage.index, change });
+	}
+
+	private setPlace(place: Place): void {
+		this.place = place;
+		this.showPlace();
+	}
+
+	/** Show the position: in the text, in the code, in the outline and in the bar. */
+	private showPlace(): void {
+		this.root.querySelectorAll('.is-here').forEach(el => el.classList.remove('is-here'));
+		let key: string;
+		if (this.view === 'tour') {
+			const p = this.review.passages[this.place.passage];
+			if (!p) {
+				return;
+			}
+			this.elementOf(p).classList.add('is-here');
+			const change = this.place.change && this.views.get(this.place.change);
+			change?.element.classList.add('is-here');
+			key = `[data-s="${p.section?.index ?? -1}"]`;
+			this.placeButton.textContent = p.section?.titleText ?? this.review.doc.title;
+		} else {
+			const el = this.fileStops[this.file];
+			el?.classList.add('is-here');
+			const change = this.fileChange && this.views.get(this.fileChange);
+			change?.element.classList.add('is-here');
+			key = `[data-f="${this.file}"]`;
+			const file = this.review.files[this.file]?.file ?? '';
+			this.placeButton.textContent = this.root.classList.contains('is-narrow') ? file.slice(file.lastIndexOf('/') + 1) : file;
+		}
+		const now = this.outline.querySelector<HTMLElement>(key);
+		const old = this.outline.querySelector('[aria-current]');
+		if (now !== old) {
+			old?.removeAttribute('aria-current');
+			now?.setAttribute('aria-current', 'true');
+			if (now && this.outline.scrollHeight > this.outline.clientHeight) {
+				const a = now.getBoundingClientRect();
+				const b = this.outline.getBoundingClientRect();
+				if (a.top < b.top + 40 || a.bottom > b.bottom - 40) {
+					this.outline.scrollTop += a.top - b.top - b.height / 3;
+				}
+			}
+		}
+		this.save();
+	}
+
+	private announce(text: string): void {
+		this.status.textContent = text;
+	}
+
+	/**
+	 * Go to a paragraph, or to one of its changes. Its first change comes into
+	 * view with the text, unless `change` asks for the change itself.
+	 */
+	private goTo(place: Place, o: { offset?: number; row?: number; quiet?: boolean; change?: boolean } = {}): void {
+		if (this.view !== 'tour') {
+			this.view = 'tour';
+			this.draw();
+		}
+		const p = this.review.passages[place.passage];
+		if (!p) {
+			this.scrollTo(0);
+			return;
+		}
+		const view = place.change && this.views.get(place.change);
+		if (o.row !== undefined) {
+			this.unfoldAround(p);
+		}
+		const el = this.elementOf(p);
+		let top = this.topOf(o.offset === undefined ? this.leadingHead(p) ?? el : el) - (o.offset ?? TOP);
+		if (view && !this.foldedAround(p) && o.offset === undefined) {
+			const first = p.changes[0] === place.change && !(o.change && p.asides.length > 0);
+			if (o.row !== undefined) {
+				const within = view.reveal(o.row);
+				top = this.topOf(view.element) + within - this.scroller.clientHeight * 0.3;
+			} else if (!first) {
+				top = this.topOf(view.element) - TOP;
+			}
+		}
+		this.scrollTo(this.scroller.scrollTop + top);
+		if (view && o.row !== undefined) {
+			view.flash(o.row);
+		}
+		this.setPlace(place);
+		if (!o.quiet) {
+			this.focus(place.change && view && p.changes[0] !== place.change ? view.element : el);
+			this.announce(`Paragraph ${p.index + 1} of ${this.review.passages.length}${p.section ? `, ${p.section.titleText}` : ''}`);
+		}
+	}
+
+	private focus(el: HTMLElement): void {
+		if (this.root.contains(scopeOf(this.root).activeElement) || document.activeElement === document.body) {
+			el.focus({ preventScroll: true });
+		}
+	}
+
+	private goHere(): void {
+		if (this.view === 'tour') {
+			this.goTo(this.place.change ? { ...this.place, change: this.review.passages[this.place.passage].changes[0] } : this.place);
+		} else {
+			this.goToFile(this.file);
+		}
+	}
+
+	private goStart(): void {
+		this.goTo({ passage: 0, change: this.review.passages[0]?.changes[0] }, { quiet: true });
+		this.scrollTo(0);
+	}
+
+	private goToSection(s: Section): void {
+		const first = allPassages(s)[0];
+		if (this.view !== 'tour') {
+			this.view = 'tour';
+			this.draw();
+		}
+		if (s.parent && this.headOf(s).hidden) {
+			for (let p: Section | undefined = s.parent; p; p = p.parent) {
+				this.toggled.set(p.id, false);
+			}
+			this.applyFolding();
+		}
+		const head = this.headOf(s);
+		this.scrollTo(this.scroller.scrollTop + this.topOf(head) - TOP);
+		if (first) {
+			this.setPlace({ passage: first.index, change: first.changes[0] });
+		}
+		this.focus(head);
+		this.announce(s.titleText);
+	}
+
+	/** Remember where we are before going far, so that `b` leads back. */
+	private jump(go: () => void): void {
+		this.history.push({ view: this.view, saved: savePlace(this.review, this.place, this.offsetOfPlace()), file: this.file, fileChange: this.fileChange, top: this.scroller.scrollTop });
+		if (this.history.length > 50) {
+			this.history.shift();
+		}
+		go();
+	}
+
+	private back(): void {
+		const last = this.history.pop();
+		if (!last) {
+			this.announce('Nothing to go back to');
+			return;
+		}
+		if (last.view === 'tour') {
+			const place = findPlace(this.review, last.saved);
+			if (place) {
+				this.goTo(place, { offset: last.saved?.offset });
+			}
+		} else {
+			this.view = 'files';
+			this.draw();
+			this.file = last.file;
+			this.fileChange = last.fileChange;
+			this.scrollTo(last.top);
+			this.showPlace();
+		}
+	}
+
+	private move(by: 1 | -1): void {
+		if (this.view === 'files') {
+			this.goToFile(Math.min(this.review.files.length - 1, Math.max(0, this.file + by)));
+			return;
+		}
+		const { passages } = this.review;
+		const here = passages[this.place.passage] && this.elementOf(passages[this.place.passage]);
+		// Back first goes to the top of the paragraph itself, when that is out of sight.
+		if (by === -1 && here && this.topOf(here) < -LINE) {
+			this.goTo({ passage: this.place.passage, change: passages[this.place.passage].changes[0] });
+			return;
+		}
+		let i = this.place.passage + by;
+		while (passages[i] && this.elementOf(passages[i]) === here) {
+			i += by;
+		}
+		// Going back into a folded section means its first passage.
+		while (by === -1 && passages[i - 1] && this.elementOf(passages[i - 1]) === this.elementOf(passages[i])) {
+			i--;
+		}
+		if (passages[i]) {
+			this.goTo({ passage: i, change: passages[i].changes[0] });
+		} else if (by === 1) {
+			this.scrollTo(this.scroller.scrollHeight);
+			this.announce('End of the tour');
+		} else {
+			this.scrollTo(0);
+		}
+	}
+
+	private moveSection(by: 1 | -1): void {
+		if (this.view === 'files') {
+			this.move(by);
+			return;
+		}
+		const visible = this.review.sections.filter(s => !this.headOf(s).hidden);
+		const now = this.review.passages[this.place.passage]?.section;
+		const at = visible.findIndex(s => s === (now && this.foldedAround(this.review.passages[this.place.passage]) || now));
+		if (by === -1 && at >= 0 && this.topOf(this.headOf(visible[at])) < -LINE) {
+			this.goToSection(visible[at]);
+			return;
+		}
+		const next = visible[at === -1 && by === 1 ? 0 : at + by];
+		if (next) {
+			this.goToSection(next);
+		} else if (by === -1) {
+			this.goStart();
+		} else {
+			this.scrollTo(this.scroller.scrollHeight);
+		}
+	}
+
+	private moveChange(by: 1 | -1): void {
+		if (this.view === 'files') {
+			const all = this.review.files.flatMap(f => f.changes);
+			const next = all[all.indexOf(this.fileChange!) + by];
+			if (next) {
+				this.showInFiles(next);
+			}
+			return;
+		}
+		const { changes, passages } = this.review;
+		const now = this.place.change;
+		let i = now ? now.index + by : by === 1 ? changes.findIndex(c => c.passage!.index > this.place.passage) : changes.filter(c => c.passage!.index < this.place.passage).length - 1;
+		const here = this.elementOf(passages[this.place.passage]);
+		while (changes[i] && this.foldedAround(changes[i].passage!) && this.elementOf(changes[i].passage!) === here) {
+			i += by;
+		}
+		if (changes[i]) {
+			this.goTo({ passage: changes[i].passage!.index, change: changes[i] }, { change: true });
+		}
+	}
+
+	private nextUnviewed(): void {
+		const { changes } = this.review;
+		const from = this.place.change?.index ?? -1;
+		const next = [...changes.slice(from + 1), ...changes.slice(0, from + 1)].find(c => !isViewed(c, this.viewed));
+		if (next) {
+			this.jump(() => {
+				this.unfoldAround(next.passage!);
+				this.goTo({ passage: next.passage!.index, change: next }, { change: true });
+			});
+		} else {
+			this.announce('Every change is viewed');
+		}
+	}
+
+	private toCounterpart(): void {
+		const from = this.review.passages[this.place.passage];
+		if (this.view !== 'tour' || !from) {
+			return;
+		}
+		const to = counterpart(this.review, from);
+		if (to) {
+			this.jump(() => {
+				this.unfoldAround(to);
+				this.goTo({ passage: to.index, change: to.changes[0] });
+				this.announce(isTests(to) ? 'Tests' : 'Code under test');
+			});
+		} else {
+			this.announce('No tests found for this section');
+		}
+	}
+
+	// ------------------------------------------------------------ files
+
+	private show(view: View): void {
+		if (view === this.view) {
+			return;
+		}
+		if (view === 'files') {
+			const c = this.place.change;
+			const match = c && this.review.files.flatMap(f => f.changes).find(x => x.places.includes(c));
+			this.jump(() => {
+				if (match) {
+					this.showInFiles(match);
+				} else {
+					this.view = 'files';
+					this.draw();
+					this.goToFile(this.file);
+				}
+			});
+		} else {
+			const place = this.fileChange?.places[0];
+			const same = this.fileChange?.places.find(p => p === this.place.change);
+			this.jump(() => this.goTo(same || !place ? this.place : { passage: place.passage!.index, change: place }));
+		}
+	}
+
+	private showInFiles(c: Change, row?: number): void {
+		if (this.view !== 'files') {
+			this.view = 'files';
+			this.draw();
+		}
+		this.file = this.review.files.findIndex(f => f.changes.includes(c));
+		this.fileChange = c;
+		const body = this.fileStops[this.file].querySelector<HTMLElement>('.ctr-file-body')!;
+		if (body.hidden) {
+			this.fileStops[this.file].querySelector<HTMLElement>('.ctr-head-toggle')!.click();
+		}
+		const view = this.views.get(c)!;
+		const within = row === undefined ? -56 : view.reveal(row) - this.scroller.clientHeight * 0.3;
+		this.scrollTo(this.scroller.scrollTop + this.topOf(view.element) + within);
+		if (row !== undefined) {
+			view.flash(row);
+		}
+		this.showPlace();
+		this.focus(view.element);
+	}
+
+	private showFile(f: FileEntry): void {
+		if (this.view !== 'files') {
+			this.view = 'files';
+			this.draw();
+		}
+		this.goToFile(this.review.files.indexOf(f));
+	}
+
+	private goToFile(i: number): void {
+		const el = this.fileStops[i];
+		if (el) {
+			this.file = i;
+			this.fileChange = this.review.files[i].changes[0];
+			this.scrollTo(this.scroller.scrollTop + this.topOf(el));
+			this.showPlace();
+			this.focus(el);
+			this.announce(this.review.files[i].file);
+		}
+	}
+
+	// ------------------------------------------------------------ marks
+
+	private total(): { done: number; of: number } {
+		const { changes } = this.review;
+		return { done: changes.filter(c => isViewed(c, this.viewed)).length, of: changes.length };
+	}
+
+	private refreshMarks(): void {
+		this.marks.forEach(f => f());
+		const { done, of } = this.total();
+		this.progress.replaceChildren(...of === 0 ? [] : [`${done}`, h('span', { class: 'ctr-long' }, ' of '), h('span', { class: 'ctr-short' }, '/'), `${of}`, h('span', { class: 'ctr-long' }, ' viewed')]);
+		this.progress.title = of === 0 ? '' : `${done} of ${plural(of, 'change')} viewed`;
+		this.progressLine.style.width = `${of === 0 ? 0 : done / of * 100}%`;
+	}
+
+	private setViewed(marks: string[], on: boolean): void {
+		marks.forEach(m => on ? this.viewed.add(m) : this.viewed.delete(m));
+		this.refreshMarks();
+		this.save();
+	}
+
+	private marksOf(passages: Passage[]): string[] {
+		return passages.flatMap(p => p.changes.length > 0 ? p.changes.flatMap(c => c.marks) : [p.mark]);
+	}
+
+	private setSectionViewed(s: Section, on: boolean): void {
+		this.setViewed(this.marksOf(allPassages(s)), on);
+	}
+
+	/** Mark what is here and go on to what follows. */
+	private viewedAndOn(): void {
+		if (this.view === 'files') {
+			const c = this.fileChange;
+			const { changes } = this.review.files[this.file] ?? { changes: [] };
+			if (c) {
+				this.setViewed(c.marks, true);
+			}
+			if (!c || changes[changes.length - 1] === c) {
+				this.move(1);
+			} else {
+				this.moveChange(1);
+			}
+			return;
+		}
+		const p = this.review.passages[this.place.passage];
+		if (!p) {
+			return;
+		}
+		const folded = this.foldedAround(p);
+		if (folded) {
+			this.setSectionViewed(folded, true);
+			this.move(1);
+		} else if (this.place.change) {
+			this.setViewed(this.place.change.marks, true);
+			const next = p.changes[p.changes.indexOf(this.place.change) + 1];
+			if (next) {
+				this.goTo({ passage: p.index, change: next });
+			} else {
+				this.move(1);
+			}
+		} else {
+			this.setViewed([p.mark], true);
+			this.move(1);
+		}
+	}
+
+	private toggleMark(): void {
+		const p = this.review.passages[this.place.passage];
+		const c = this.view === 'files' ? this.fileChange : this.place.change;
+		const marks = c?.marks ?? (this.view === 'tour' && p ? [p.mark] : []);
+		this.setViewed(marks, !marks.every(m => this.viewed.has(m)));
+	}
+
+	private toggleSectionMark(): void {
+		if (this.view === 'files') {
+			const marks = this.review.files[this.file]?.changes.flatMap(c => c.marks) ?? [];
+			this.setViewed(marks, !marks.every(m => this.viewed.has(m)));
+			return;
+		}
+		const s = this.review.passages[this.place.passage]?.section;
+		if (s) {
+			const { done, of } = progressOf(allPassages(s), this.viewed);
+			this.setSectionViewed(s, done < of);
+		}
+	}
+
+	// ------------------------------------------------------------ comments
+
+	private draftKey(c: Change): string {
+		return `${this.view}|${c.id}|${c.edit}`;
+	}
+
+	private setDraft(c: Change, draft: Draft | undefined): void {
+		if (draft) {
+			this.drafts.set(this.draftKey(c), draft);
+		} else {
+			this.drafts.delete(this.draftKey(c));
+		}
+		const view = this.views.get(c);
+		view?.render();
+		if (view && !draft) {
+			this.focus(view.element);
+		}
+	}
+
+	private compose(c: Change, side: Side, startLine: number, endLine: number): void {
+		if (!this.host.postComment) {
+			return;
+		}
+		const off = this.data.unavailable?.comments;
+		if (off) {
+			this.announce(off);
+			return;
+		}
+		const old = this.drafts.get(this.draftKey(c));
+		this.setDraft(c, { side, startLine, endLine, body: old?.body ?? '', focus: true });
+		const form = this.views.get(c)?.element.querySelector('.ctr-writer');
+		if (form) {
+			const a = form.getBoundingClientRect();
+			const b = this.scroller.getBoundingClientRect();
+			if (a.bottom > b.bottom || a.top < b.top) {
+				this.scrollTo(this.scroller.scrollTop + a.top - b.top - b.height / 2);
+			}
+		}
+	}
+
+	private comment(): void {
+		const change = this.view === 'files' ? this.fileChange : this.place.change;
+		if (!change) {
+			this.commentOnText(this.review.passages[this.place.passage]);
+			return;
+		}
+		const view = this.views.get(change)!;
+		// Lines selected in the code are the lines meant.
+		const scope = scopeOf(this.root) as { getSelection?(): Selection | null };
+		const chosen = scope.getSelection ? scope.getSelection() : window.getSelection();
+		const row = (n: Node | null | undefined) => {
+			const el = (n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>('.ctr-l');
+			return el && view.element.contains(el) ? Number(el.dataset.r) : -1;
+		};
+		if (chosen && !chosen.isCollapsed) {
+			const a = view.lineOf(Math.min(row(chosen.anchorNode), row(chosen.focusNode)));
+			const b = view.lineOf(Math.max(row(chosen.anchorNode), row(chosen.focusNode)));
+			if (a && b) {
+				this.compose(change, b.side, a.side === b.side ? Math.min(a.line, b.line) : b.line, b.line);
+				return;
+			}
+		}
+		const line = view.defaultLine();
+		if (line) {
+			this.compose(change, line.side, line.line, line.line);
+		}
+	}
+
+	private commentOnText(p: Passage | undefined): void {
+		const { tourFile, unavailable } = this.data;
+		if (!p?.source || !this.host.postComment || !tourFile || this.view !== 'tour') {
+			return;
+		}
+		if (unavailable?.comments) {
+			this.announce(unavailable.comments);
+			return;
+		}
+		const talk = this.page.querySelector<HTMLElement>(`.ctr-passage[data-p="${p.index}"] .ctr-talk`)!;
+		const open = talk.querySelector('textarea');
+		if (open) {
+			open.focus();
+			return;
+		}
+		const form = writer({
+			label: 'Comment on this paragraph', submit: 'Comment', body: '',
+			send: async body => {
+				const thread = await this.host.postComment!({ file: tourFile, side: 'new', ...p.source!, body });
+				form.remove();
+				this.setThreads([...this.data.threads ?? [], thread]);
+			},
+			cancel: () => { form.remove(); this.focus(this.elementOf(p)); },
+		});
+		talk.append(form);
+		form.querySelector('textarea')!.focus();
+	}
+
+	private setThreads(threads: ReviewThread[]): void {
+		const before = this.offsetOfPlace();
+		const old = this.data.threads ?? [];
+		this.data.threads = threads;
+		const files = new Set([...old, ...threads].map(t => t.file));
+		for (const [c, view] of this.views) {
+			if (files.has(c.hunk.file) || c.hunk.previousFile && files.has(c.hunk.previousFile)) {
+				view.render();
+			}
+		}
+		if (this.view === 'tour') {
+			for (const s of this.stops) {
+				const talk = s.el.querySelector<HTMLElement>('.ctr-talk');
+				if (talk && !talk.querySelector('.ctr-writer')) {
+					this.drawTextThreads(s.passage, talk);
+				}
+			}
+			this.fitText();
+			this.scrollTo(this.scroller.scrollTop + this.offsetOfPlace() - before);
+		}
+	}
+
+	// ------------------------------------------------------------ mouse
+
+	private changeAt(target: EventTarget | null): Change | undefined {
+		const id = (target as Element | null)?.closest<HTMLElement>('.ctr-change')?.dataset.id;
+		return id === undefined ? undefined : [...this.views.keys()].find(c => c.id === id);
+	}
+
+	private readonly onClick = (e: MouseEvent) => {
+		const target = e.target as Element;
+		if (target.closest('button, a, input, textarea, summary') || target.closest('.ctr-live')) {
+			return;
+		}
+		this.examples.forEach(x => x.leave());
+		const change = this.changeAt(target);
+		if (this.view === 'files') {
+			if (change) {
+				this.file = this.review.files.findIndex(f => f.changes.includes(change));
+				this.fileChange = change;
+				this.showPlace();
+			}
+			return;
+		}
+		if (change) {
+			this.expectedTop = this.scroller.scrollTop;
+			this.setPlace({ passage: change.passage!.index, change });
+			return;
+		}
+		const stop = this.stops.find(s => s.el.contains(target));
+		if (stop) {
+			this.expectedTop = this.scroller.scrollTop;
+			this.setPlace({ passage: stop.passage.index, change: stop.passage === this.review.passages[this.place.passage] ? this.place.change : stop.passage.changes[0] });
+		}
+	};
+
+	/** Pick lines for a comment on their numbers: click one, or drag over several. */
+	private readonly onPointerDown = (e: PointerEvent) => {
+		const start = (e.target as Element).closest<HTMLElement>('.ctr-n')?.closest<HTMLElement>('.ctr-l');
+		const change = this.changeAt(start ?? null);
+		if (!start || !change || e.button !== 0 || !this.host.postComment || Number(start.dataset.r) < 0) {
+			return;
+		}
+		e.preventDefault();
+		const view = this.views.get(change)!;
+		const from = Number(start.dataset.r);
+		let to = from;
+		const paint = () => {
+			view.element.querySelectorAll<HTMLElement>('.ctr-l').forEach(l => {
+				const r = Number(l.dataset.r);
+				l.classList.toggle('is-chosen', r >= Math.min(from, to) && r <= Math.max(from, to));
+			});
+		};
+		paint();
+		const move = (m: PointerEvent) => {
+			const line = scopeOf(this.root).elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>('.ctr-l');
+			if (line && view.element.contains(line) && Number(line.dataset.r) >= 0) {
+				to = Number(line.dataset.r);
+				paint();
+			}
+		};
+		const up = () => {
+			window.removeEventListener('pointermove', move);
+			window.removeEventListener('pointerup', up);
+			window.removeEventListener('pointercancel', up);
+			const a = view.lineOf(Math.min(from, to));
+			const b = view.lineOf(Math.max(from, to));
+			if (b) {
+				this.expectedTop = this.scroller.scrollTop;
+				if (this.view === 'tour') {
+					this.setPlace({ passage: change.passage!.index, change });
+				}
+				this.compose(change, b.side, a?.side === b.side ? a.line : b.line, b.line);
+			}
+		};
+		window.addEventListener('pointermove', move);
+		window.addEventListener('pointerup', up);
+		window.addEventListener('pointercancel', up);
+	};
+
+	// ------------------------------------------------------------ keys
+
+	private readonly onKey = (e: KeyboardEvent) => {
+		const target = e.composedPath()[0] as HTMLElement;
+		if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || this.dialog?.open) {
+			return;
+		}
+		// The page around us keeps its own keys.
+		if (target !== document.body && !this.root.contains(target)) {
+			return;
+		}
+		if (e.key === 'Escape') {
+			this.root.classList.remove('show-outline');
+			this.examples.forEach(x => x.leave());
+			return;
+		}
+		if (!this.keysOn && e.key !== '?' || target.closest('input:not([type=checkbox]), textarea, select, [contenteditable]')) {
+			return;
+		}
+		const action = this.actions[KEYS.find(k => k.keys.includes(e.key))?.action ?? ''];
+		if (action) {
+			e.preventDefault();
+			action();
+		}
+	};
+
+	private readonly actions: Record<string, () => void> = {
+		nextPassage: () => this.move(1),
+		previousPassage: () => this.move(-1),
+		nextSection: () => this.moveSection(1),
+		previousSection: () => this.moveSection(-1),
+		nextChange: () => this.moveChange(1),
+		previousChange: () => this.moveChange(-1),
+		viewed: () => this.viewedAndOn(),
+		mark: () => this.toggleMark(),
+		markSection: () => this.toggleSectionMark(),
+		nextUnviewed: () => this.nextUnviewed(),
+		comment: () => this.comment(),
+		commentText: () => this.commentOnText(this.review.passages[this.place.passage]),
+		open: () => {
+			const c = this.view === 'files' ? this.fileChange : this.place.change;
+			if (c) {
+				this.openFile(c);
+			}
+		},
+		folds: () => this.toggleFolds(),
+		around: () => {
+			const c = this.view === 'files' ? this.fileChange : this.place.change;
+			void (c && this.views.get(c)?.widen());
+		},
+		tests: () => this.toCounterpart(),
+		files: () => this.show(this.view === 'tour' ? 'files' : 'tour'),
+		find: () => this.find(),
+		back: () => this.back(),
+		layout: () => this.toggleLayout(),
+		outline: () => this.toggleOutline(),
+		start: () => this.jump(() => this.view === 'tour' ? this.goStart() : this.goToFile(0)),
+		end: () => this.jump(() => { this.scroller.scrollTop = this.scroller.scrollHeight; }),
+		help: () => this.help(),
+	};
+
+	private toggleFolds(): void {
+		if (this.view === 'files') {
+			this.fileChange && this.views.get(this.fileChange)?.toggleFolds();
+			return;
+		}
+		const p = this.review.passages[this.place.passage];
+		const folded = p && this.foldedAround(p);
+		if (folded) {
+			this.toggleSection(folded, false);
+		} else if (this.place.change) {
+			this.views.get(this.place.change)?.toggleFolds();
+		}
+	}
+
+	// ------------------------------------------------------------ outside
+
+	private openFile(c: Change, row?: number): void {
+		const off = this.data.unavailable?.files;
+		if (off) {
+			this.announce(off);
+			return;
+		}
+		const { hunk } = c;
+		const line = row === undefined ? undefined : this.views.get(c)?.lineOf(row);
+		this.host.openFile?.({
+			file: hunk.file, previousFile: hunk.previousFile, side: line?.side ?? (hunk.startLine > 0 ? 'new' : 'old'),
+			startLine: line?.line ?? hunk.startLine, endLine: line?.line ?? hunk.endLine, patch: hunk.patch,
+		});
+	}
+
+	/** True when the link is dealt with, false when the browser should follow it. */
+	private follow(href: string): boolean {
+		if (href.startsWith('#')) {
+			const wanted = decodeURIComponent(href.slice(1)).toLowerCase();
+			const section = this.review.sections.find(s => s.titleText.toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s/g, '-') === wanted);
+			if (section) {
+				this.jump(() => this.goToSection(section));
+			}
+			return true;
+		}
+		if (/^(https?:|mailto:)/i.test(href)) {
+			this.host.openLink?.(href);
+			return !!this.host.openLink;
+		}
+		// Anything else is a path in the repository.
+		const m = /^\/?(.*?)(?:#L(\d+)(?:-L?(\d+))?)?$/.exec(href)!;
+		const line = parseInt(m[2] ?? '1', 10);
+		this.host.openFile?.({ file: m[1], side: 'new', startLine: line, endLine: parseInt(m[3] ?? '', 10) || line });
+		return true;
+	}
+
+	private openDialog(dialog: HTMLDialogElement): void {
+		const active = scopeOf(this.root).activeElement as HTMLElement | null;
+		this.dialog = dialog;
+		this.root.append(dialog);
+		dialog.addEventListener('close', () => {
+			dialog.remove();
+			if (this.dialog === dialog) {
+				this.dialog = undefined;
+			}
+			// Unless something else took the focus on the way.
+			if (document.activeElement === document.body && active?.isConnected) {
+				active.focus({ preventScroll: true });
+			}
+		});
+		dialog.addEventListener('click', e => {
+			if (e.target === dialog) {
+				dialog.close();
+			}
+		});
+		dialog.showModal();
+	}
+
+	private help(): void {
+		this.openDialog(helpDialog(this.keysOn, on => {
+			this.keysOn = on;
+			this.save();
+		}));
+	}
+
+	private find(): void {
+		this.openDialog(searchDialog(this.review, hit => this.jump(() => this.goToHit(hit))));
+	}
+
+	private goToHit(hit: Hit): void {
+		if (hit.kind === 'section') {
+			this.goToSection(hit.section!);
+		} else if (hit.kind === 'text') {
+			this.unfoldAroundIn(hit.passage!);
+			this.goTo({ passage: hit.passage!.index, change: hit.passage!.changes[0] });
+		} else if (hit.kind === 'file') {
+			this.showFile(hit.file!);
+		} else {
+			// Rather the place where the tour points at this line than any other.
+			const { places } = hit.change!;
+			const place = places.find(p => p.focus.has(hit.row!)) ?? places[0];
+			if (place) {
+				this.goTo({ passage: place.passage!.index, change: place }, { row: hit.row });
+			} else {
+				this.showInFiles(hit.change!, hit.row);
+			}
+		}
+	}
+
+	private unfoldAroundIn(p: Passage): void {
+		if (this.view !== 'tour') {
+			this.view = 'tour';
+			this.draw();
+		}
+		this.unfoldAround(p);
+	}
+
+	// ------------------------------------------------------------ memory
+
+	private save(): void {
+		if (this.host.remember && this.timer === undefined) {
+			this.timer = setTimeout(this.flush, 400);
+		}
+	}
+
+	private readonly flush = () => {
+		if (this.timer === undefined) {
+			return;
+		}
+		clearTimeout(this.timer);
+		this.timer = undefined;
+		const memory: ReviewMemory = { viewed: [...this.viewed], position: savePlace(this.review, this.place, this.offsetOfPlace()) };
+		if (this.layout !== 'auto') {
+			memory.layout = this.layout;
+		}
+		if (!this.keysOn) {
+			memory.keys = false;
+		}
+		this.host.remember?.(memory);
+	};
+}
+

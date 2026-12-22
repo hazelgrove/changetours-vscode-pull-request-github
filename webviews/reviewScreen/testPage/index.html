@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>Change tour</title>
+	<link rel="stylesheet" href="change-tour-review.css">
+	<style>
+		html, body { height: 100%; margin: 0; }
+		#review { height: 100%; }
+		#pick { font: 16px/1.5 system-ui, sans-serif; max-width: 30rem; margin: 20vh auto; padding: 0 1rem; }
+	</style>
+</head>
+<body>
+	<div id="review" hidden></div>
+	<main id="pick">
+		<h1>Open a change tour</h1>
+		<p><input id="file" type="file" accept=".md" aria-label="Tour file"></p>
+		<p>Or drop a <code>.changetour.md</code> file here. It stays on this computer.</p>
+		<p id="problem" role="alert"></p>
+	</main>
+	<script src="change-tour-review.js"></script>
+	<script src="testPage.js"></script>
+</body>
+</html>
