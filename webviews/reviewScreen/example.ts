@@ -140,10 +140,11 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 				return;
 			}
 			loaded = true;
-			loadedAt = performance.now();
+			const started = () => { loadedAt = performance.now(); };
+			started();
 			for (const p of panes) {
 				// `load` does not bubble, but it can be caught on the way down.
-				p.mount.addEventListener('load', () => { loadedAt = performance.now(); }, true);
+				p.mount.addEventListener('load', started, true);
 			}
 			panes.forEach((p, i) => {
 				try {

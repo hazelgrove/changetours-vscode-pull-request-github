@@ -12,7 +12,7 @@ import type { Appearance, Feedback, Layout, MarkedBy, MountedReview, ReadingEven
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
-	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isTests, isViewed, leadOf, markSet, type Passage,
+	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isSection, isTests, isViewed, leadOf, markSet, type Passage,
 	type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, rowsFor, savePlace, type Section,
 } from './model';
 import { noteElement } from './notes';
@@ -495,7 +495,7 @@ export class Screen implements MountedReview {
 		// Prose before the first section opens the tour, beside the story in short.
 		const intro: Passage[] = [];
 		for (const x of review.order) {
-			if ('title' in x || x.changes.length > 0 || x.asides.length > 0) {
+			if (isSection(x) || x.changes.length > 0 || x.asides.length > 0) {
 				break;
 			}
 			intro.push(x);
@@ -521,7 +521,7 @@ export class Screen implements MountedReview {
 			this.story(),
 		));
 		for (const x of review.order.slice(intro.length)) {
-			out.push('title' in x ? this.sectionHead(x) : this.passageRow(x));
+			out.push(isSection(x) ? this.sectionHead(x) : this.passageRow(x));
 		}
 		out.push(this.ending());
 		this.page.replaceChildren(...out);
@@ -995,11 +995,11 @@ export class Screen implements MountedReview {
 	private leadingHead(p: Passage): HTMLElement | undefined {
 		const { order } = this.review;
 		let i = order.indexOf(p) - 1;
-		while (i > 0 && 'title' in order[i] && 'title' in order[i - 1]) {
+		while (i > 0 && isSection(order[i]) && isSection(order[i - 1])) {
 			i--;
 		}
 		const s = order[i];
-		if (!s || !('title' in s)) {
+		if (!s || !isSection(s)) {
 			return undefined;
 		}
 		const head = this.headOf(s);
@@ -1568,7 +1568,10 @@ export class Screen implements MountedReview {
 		const { rules } = this;
 		const once = <T>(make: () => T) => {
 			let made: T | undefined;
-			return () => made ??= make();
+			return () => {
+				made ??= make();
+				return made;
+			};
 		};
 		const open = (marks: string[]) => marks.some(m => !this.viewed.has(m) && !this.cleared.has(m));
 		const out: Target[] = [];
@@ -2067,8 +2070,8 @@ export class Screen implements MountedReview {
 	/** Whether a key does anything with this host. */
 	private can(action: string): boolean {
 		const { host } = this;
-		const needs: Record<string, unknown> = { around: host.loadLines, open: host.openFile, comment: host.postComment, commentText: host.postComment && this.data.tourFile };
-		return action in this.actions && (!(action in needs) || !!needs[action]) && (this.feedback !== undefined || action !== 'wasted' && action !== 'missing') && (this.reading !== undefined || action !== 'undoReading');
+		const needs = new Map<string, unknown>([['around', host.loadLines], ['open', host.openFile], ['comment', host.postComment], ['commentText', host.postComment && this.data.tourFile]]);
+		return this.actions[action] !== undefined && (!needs.has(action) || !!needs.get(action)) && (this.feedback !== undefined || action !== 'wasted' && action !== 'missing') && (this.reading !== undefined || action !== 'undoReading');
 	}
 
 	private readonly actions: Record<string, () => void> = {

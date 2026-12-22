@@ -5,10 +5,10 @@
 
 import { type CommentContext, threadElement } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
-import type { ReviewHost, ReviewNote, ReviewThread, Side } from './host';
 import { languageOf, splitTokens, startState, type Token, tokenizeLine } from './highlight';
+import type { ReviewHost, ReviewNote, ReviewThread, Side } from './host';
 import { type LinkActions, parseInline, renderInline } from './markdown';
-import { type Change, isOpen, isViewed, type Row, rowsFor, segments, threadsFor } from './model';
+import { type Change, isOpen, isViewed, type Row, rowsFor, segments, type SideLine, threadsFor } from './model';
 import { noteElement } from './notes';
 import { type Range, toRanges } from './reading';
 import type { OpenComment } from './writing';
@@ -503,13 +503,13 @@ export class ChangeView {
 	}
 
 	/** The lines a new comment is about when none were chosen: the last the tour points at, else the first changed one. */
-	defaultLine(): { side: Side; line: number } | undefined {
+	defaultLine(): SideLine | undefined {
 		const focus = [...this.change.focus].filter(i => this.rows[i].kind !== 'gap');
 		const row = this.rows[focus[focus.length - 1] ?? this.rows.findIndex(r => r.kind === 'add' || r.kind === 'del')] ?? this.rows[0];
 		return row && (row.new !== undefined ? { side: 'new', line: row.new } : { side: 'old', line: row.old! });
 	}
 
-	lineOf(row: number): { side: Side; line: number } | undefined {
+	lineOf(row: number): SideLine | undefined {
 		const r = this.rows[row];
 		return !r || r.kind === 'gap' ? undefined : r.new !== undefined ? { side: 'new', line: r.new } : { side: 'old', line: r.old! };
 	}

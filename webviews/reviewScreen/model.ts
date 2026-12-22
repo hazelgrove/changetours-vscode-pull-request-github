@@ -91,6 +91,14 @@ export interface Section {
 	folded: boolean;
 }
 
+/** `order` has both; only a section has a title. */
+export function isSection(x: Section | Passage): x is Section {
+	return (x as Section).title !== undefined;
+}
+
+/** A line of one side of a file. */
+export interface SideLine { side: Side; line: number }
+
 export interface FileEntry {
 	file: string;
 	previousFile?: string;

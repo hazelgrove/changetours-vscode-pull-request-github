@@ -89,6 +89,8 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 	const out: Block[] = [];
 	let plot: { attrs: Record<string, string>; line: number } | undefined;
 	let i = 0;
+	/** The lines of a block that began at `from` and ends here. */
+	const span = (from: number) => ({ line: base + from, endLine: base + i - 1 });
 
 	const startsBlock = (at: number) => {
 		const l = lines[at];
@@ -103,7 +105,6 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 	while (i < lines.length) {
 		const line = lines[i];
 		const from = i;
-		const at = () => ({ line: base + from, endLine: base + i - 1 });
 		if (line.trim() === '') {
 			i++;
 			continue;
@@ -116,7 +117,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 			while (lines[i - 1].trim() === '') {
 				i--;
 			}
-			out.push({ t: 'code', info: '', text: lines.slice(from, i).map(l => l.replace(INDENT, '')).join('\n'), ...at() });
+			out.push({ t: 'code', info: '', text: lines.slice(from, i).map(l => l.replace(INDENT, '')).join('\n'), ...span(from) });
 			continue;
 		}
 
@@ -130,7 +131,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 				i++;
 			}
 			i++;
-			out.push({ t: 'code', info: fence[3].trim(), text: body.join('\n'), ...at() });
+			out.push({ t: 'code', info: fence[3].trim(), text: body.join('\n'), ...span(from) });
 			continue;
 		}
 
@@ -148,14 +149,14 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 
 		if (RULE.test(line)) {
 			i++;
-			out.push({ t: 'rule', ...at() });
+			out.push({ t: 'rule', ...span(from) });
 			continue;
 		}
 
 		const heading = HEADING.exec(line);
 		if (heading) {
 			i++;
-			out.push({ t: 'heading', level: heading[1].length, kids: parseInline(heading[2]), ...at() });
+			out.push({ t: 'heading', level: heading[1].length, kids: parseInline(heading[2]), ...span(from) });
 			continue;
 		}
 
@@ -165,7 +166,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 				body.push(lines[i].replace(/^ {0,3}> ?/, ''));
 				i++;
 			}
-			out.push({ t: 'quote', blocks: depth < 8 ? blocksOf(body, base + from, depth + 1) : [], ...at() });
+			out.push({ t: 'quote', blocks: depth < 8 ? blocksOf(body, base + from, depth + 1) : [], ...span(from) });
 			continue;
 		}
 
@@ -221,7 +222,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 					i = next;
 				}
 			}
-			out.push({ ...list, ...at() });
+			out.push({ ...list, ...span(from) });
 			continue;
 		}
 
@@ -240,7 +241,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 			}
 			// "Directly after": the comment line, with no more than blank lines between.
 			const attrs = plot && lines.slice(plot.line, from).every(l => l.trim() === '') ? plot.attrs : undefined;
-			out.push({ t: 'table', align, head, rows, plot: attrs, ...at() });
+			out.push({ t: 'table', align, head, rows, plot: attrs, ...span(from) });
 			continue;
 		}
 
@@ -251,7 +252,7 @@ function blocksOf(lines: string[], base: number, depth: number): Block[] {
 		}
 		const kids = parseInline(para.map((l, n) => n === para.length - 1 ? l.trim() : l.replace(/^\s+/, '')).join('\n'));
 		if (kids.length > 0) {
-			out.push({ t: 'para', kids, ...at() });
+			out.push({ t: 'para', kids, ...span(from) });
 		}
 	}
 	return out;

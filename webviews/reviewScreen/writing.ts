@@ -7,12 +7,12 @@ import { replyTo, writer, type WriterOptions } from './comments';
 import { type Box, Desk } from './desk';
 import { h, scopeOf } from './dom';
 import { currentLines, follow, hunkInstead, type Spot } from './follow';
-import type { NewComment, ReviewComment, ReviewData, ReviewHost, ReviewThread, Side } from './host';
+import type { NewComment, ReviewComment, ReviewData, ReviewHost, ReviewThread } from './host';
 import { inlineText } from './markdown';
-import { type Change, leadOf, type Passage, type Review, rowsFor, threadsFor } from './model';
+import { type Change, leadOf, type Passage, type Review, rowsFor, type SideLine, threadsFor } from './model';
 
 /** A comment being written in a change: the name of its slot, and its line unless the reader has to choose one. */
-export interface OpenComment { what: string; line?: { side: Side; line: number } }
+export interface OpenComment { what: string; line?: SideLine }
 
 /** What writing needs from the screen around it. */
 export interface WritingContext {

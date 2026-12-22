@@ -121,6 +121,8 @@ export function tokenizeLine(id: string, line: string, state: LineState = START)
 	};
 	let { until, kind, depth } = state;
 	let i = 0;
+	/** Which of these signs starts where we are. */
+	const signHere = (signs: string[] | undefined) => signs?.find(s => line.startsWith(s, i));
 	const wordChar = (c: string | undefined) => c !== undefined && (/[\w$\u00c0-\uffff]/.test(c) && (c !== '$' || !!lang.word?.includes('$')) || !!lang.word?.includes(c));
 
 	while (i < line.length) {
@@ -151,7 +153,7 @@ export function tokenizeLine(id: string, line: string, state: LineState = START)
 			continue;
 		}
 		const c = line[i];
-		const lineComment = lang.line?.find(l => line.startsWith(l, i));
+		const lineComment = signHere(lang.line);
 		if (lineComment && (lineComment !== '#' || i === 0 || /[\s;]/.test(line[i - 1]))) {
 			push('c', line.slice(i));
 			break;
@@ -171,7 +173,7 @@ export function tokenizeLine(id: string, line: string, state: LineState = START)
 			}
 			continue;
 		}
-		const long = lang.long?.find(l => line.startsWith(l, i));
+		const long = signHere(lang.long);
 		if (long) {
 			push('s', long);
 			i += long.length;
