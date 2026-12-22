@@ -175,6 +175,11 @@ describe('Review screen', function () {
 		});
 	});
 
+	it('names files as briefly as it can', function () {
+		const r = review(['src/a/index.ts', 'src/b/index.ts', 'src/b/x.ts', 'index.ts'].flatMap(f => hunk(f, EDIT)));
+		assert.deepStrictEqual(Object.fromEntries(r.names), { 'src/a/index.ts': 'a/index.ts', 'src/b/index.ts': 'b/index.ts', 'src/b/x.ts': 'x.ts', 'index.ts': 'index.ts' });
+	});
+
 	it('goes from code to its tests and back', function () {
 		const r = review([
 			'## Parser', '', 'a', '', ...hunk('src/Parser.re', EDIT), '## Printer', '', 'b', '', ...hunk('src/Printer.re', EDIT),

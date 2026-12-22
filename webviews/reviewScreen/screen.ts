@@ -109,6 +109,7 @@ export class Screen implements MountedReview {
 			host, drawer: this.drawer, links: this.links, opened: this.opened,
 			get viewed() { return screen.viewed; },
 			threads: () => this.data.threads ?? [],
+			nameOf: file => this.review.names.get(file) ?? file,
 			unavailable: () => this.data.unavailable ?? {},
 			draftFor: c => this.drafts.get(this.draftKey(c)),
 			setDraft: (c, d) => this.setDraft(c, d),
@@ -427,7 +428,7 @@ export class Screen implements MountedReview {
 		const side: Node[] = p.asides.map(a => this.aside(a.block));
 		let file = '';
 		for (const c of p.changes) {
-			const view = new ChangeView(c, this.ctx, { showPath: c.hunk.file !== file, folded: c.hunk.defaultCollapsed });
+			const view = new ChangeView(c, this.ctx, { name: c.hunk.file !== file ? 'first' : 'again', folded: c.hunk.defaultCollapsed });
 			file = c.hunk.file;
 			this.views.set(c, view);
 			this.marks.push(() => view.refreshMark());
@@ -544,7 +545,7 @@ export class Screen implements MountedReview {
 				toggle.setAttribute('aria-expanded', String(!on));
 			};
 			for (const c of f.changes) {
-				const view = new ChangeView(c, this.ctx, { showPath: false, note: this.whereabouts(c) });
+				const view = new ChangeView(c, this.ctx, { note: this.whereabouts(c) });
 				this.views.set(c, view);
 				this.marks.push(() => view.refreshMark());
 				body.append(view.element);

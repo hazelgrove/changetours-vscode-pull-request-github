@@ -122,6 +122,8 @@ export interface Review {
 	/** Hunks of the pull request that are neither in the tour nor left out. */
 	missing: Change[];
 	stale: Change[];
+	/** The shortest name that tells a file from the others: its own, or with folders. */
+	names: Map<string, string>;
 }
 
 // ---------------------------------------------------------------- hunks
@@ -351,7 +353,7 @@ export function buildReview(data: ReviewData): Review {
 		doc = { title: 'This tour cannot be read', children: [], exclusions: [] };
 		error = e instanceof Error ? e.message : String(e);
 	}
-	const review: Review = { doc, error, sections: [], passages: [], order: [], changes: [], files: [], leftOut: [], missing: [], stale: [] };
+	const review: Review = { doc, error, sections: [], passages: [], order: [], changes: [], files: [], leftOut: [], missing: [], stale: [], names: new Map() };
 	const now = indexPullRequest(data.pullRequest?.files);
 	const ids = new Map<string, number>();
 	const unique = (id: string) => {
@@ -420,6 +422,7 @@ export function buildReview(data: ReviewData): Review {
 
 	review.stale = review.changes.filter(c => c.stale);
 	buildFiles(review, data.pullRequest?.files);
+	review.names = shortNames([...review.files.map(f => f.file), ...review.changes.map(c => c.hunk.file)]);
 	return review;
 }
 
@@ -578,6 +581,29 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 		marker, count: files ? covered.get(marker)?.count ?? 0 : undefined,
 		files: files ? [...covered.get(marker)?.files ?? []] : [],
 	}));
+}
+
+function shortNames(files: string[]): Map<string, string> {
+	const out = new Map<string, string>();
+	let left = [...new Set(files)];
+	for (let depth = 1; left.length > 0; depth++) {
+		const by = new Map<string, string[]>();
+		for (const file of left) {
+			const name = file.split('/').slice(-depth).join('/');
+			by.set(name, [...by.get(name) ?? [], file]);
+		}
+		left = [];
+		for (const [name, same] of by) {
+			for (const file of same) {
+				if (same.length === 1 || name === file) {
+					out.set(file, name);
+				} else {
+					left.push(file);
+				}
+			}
+		}
+	}
+	return out;
 }
 
 /** Files of a folder before its subfolders. */

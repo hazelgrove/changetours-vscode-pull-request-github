@@ -273,6 +273,26 @@ test('an example takes neither keys nor scrolling before it is asked to', concur
 	assert.strictEqual(size.height, box.height);
 });
 
+test('every hunk names its file, and goes on doing so while its code scrolls', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	const names = await page.evaluate(() => [...document.querySelectorAll('.ctr-change')].map(c => [c.querySelector('.ctr-name')?.textContent, c.querySelector('.ctr-path')?.title]));
+	assert.strictEqual(names.length, 203);
+	assert.ok(names.every(([name, full]) => name && full.endsWith(name)));
+	assert.ok(names.some(([name, full]) => !name.includes('/') && full.includes('/')));
+	await keys(page, 'J', 'J', 'n');
+	await page.mouse.move(1000, 500);
+	for (let i = 0; i < 12; i++) {
+		await page.mouse.wheel(0, 230);
+		await settle(page);
+		const at = await page.evaluate(() => {
+			const top = document.querySelector('.ctr-scroll').getBoundingClientRect().top;
+			const under = [...document.querySelectorAll('.ctr-change')].find(c => { const r = c.getBoundingClientRect(); return r.top < top && r.bottom > top + 60; });
+			return under && { head: under.querySelector('.ctr-change-head').getBoundingClientRect().top - top, seen: document.elementFromPoint(under.getBoundingClientRect().left + 60, top + 18)?.closest('.ctr-change-head') !== null };
+		});
+		assert.ok(!at || Math.abs(at.head) < 1 && at.seen, JSON.stringify(at));
+	}
+});
+
 test('without a way to render examples the program is shown', concurrently, async t => {
 	const page = await open(t, DESIGN, example(DESIGN), {
 		setup: p => p.evaluate(() => {

@@ -192,6 +192,7 @@
 .ctr-dir { color: var(--ctr-dim); min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; }
 .ctr-name { flex: none; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ctr-count { display: inline-flex; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ctr-line { white-space: nowrap; }
 .ctr-from { font-size: 12px; overflow-wrap: anywhere; }
 .ctr-stale { color: var(--ctr-warn); font-size: 12px; }
 .ctr-tools { display: flex; opacity: 0; }

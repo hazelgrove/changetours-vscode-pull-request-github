@@ -73,6 +73,8 @@ export interface ChangeContext {
 	links: LinkActions;
 	viewed: ReadonlySet<string>;
 	threads(): ReviewThread[];
+	/** The short name of a file. */
+	nameOf(file: string): string;
 	unavailable(): { comments?: string; files?: string };
 	/** Folds opened by hand, by change; kept when a change is drawn again. */
 	opened: Map<string, Set<number>>;
@@ -173,10 +175,9 @@ export class ChangeView {
 	private chunks: Chunk[] = [];
 	private around: { above: Row[]; below: Row[]; top: boolean; end: boolean } = { above: [], below: [], top: false, end: false };
 
-	constructor(readonly change: Change, private readonly ctx: ChangeContext, options: { showPath: boolean; note?: Node; folded?: boolean }) {
+	constructor(readonly change: Change, private readonly ctx: ChangeContext, options: { name?: 'first' | 'again'; note?: Node; folded?: boolean }) {
 		const { hunk } = change;
 		this.rows = rowsFor(hunk);
-		const slash = hunk.file.lastIndexOf('/') + 1;
 		const line = hunk.startLine || this.rows[0]?.old || 0;
 		this.checkbox = h('input', { type: 'checkbox', 'aria-label': `Viewed: ${hunk.file} line ${line}`, title: 'Viewed (v)', on: { change: () => ctx.setViewed([change], this.checkbox.checked) } });
 		const files = ctx.unavailable().files;
@@ -188,10 +189,10 @@ export class ChangeView {
 		const head = h('header', { class: 'ctr-change-head' },
 			h('label', { class: 'ctr-check' }, this.checkbox),
 			h('div', { class: 'ctr-change-name' },
-				options.showPath && h('span', { class: 'ctr-path', title: hunk.file }, h('span', { class: 'ctr-dir' }, h('bdi', {}, hunk.file.slice(0, slash))), h('span', { class: 'ctr-name' }, hunk.file.slice(slash))),
-				!options.showPath && h('span', { class: 'ctr-dim' }, line > 0 ? `Line ${line}` : 'Removed'),
+				options.name && h('span', { class: 'ctr-path', title: hunk.file }, h('span', { class: 'ctr-name' }, ctx.nameOf(hunk.file))),
+				h('span', { class: 'ctr-dim ctr-line' }, this.rows.every(r => r.kind === 'add') && line === 1 ? 'new file' : line > 0 ? `line ${line}` : 'removed'),
 				h('span', { class: 'ctr-count' }, change.added > 0 && h('span', { class: 'ctr-plus' }, `+${change.added}`), change.removed > 0 && h('span', { class: 'ctr-minus' }, `\u2212${change.removed}`)),
-				options.showPath && moved && h('span', { class: 'ctr-dim ctr-from' }, `was ${hunk.previousFile}`),
+				options.name === 'first' && moved && h('span', { class: 'ctr-dim ctr-from' }, `was ${hunk.previousFile}`),
 				change.stale && h('span', { class: 'ctr-stale', title: 'The pull request has another version of this hunk now, or none.' }, 'Changed since the tour was written'),
 			),
 			h('div', { class: 'ctr-tools' },
