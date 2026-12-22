@@ -27,6 +27,32 @@ export interface ReviewHost {
 	openLink?(url: string): void;
 	/** Render a fenced block marked `live`. Without it, the program is shown as code. */
 	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
+	/** The reader says that something wasted their attention or was missing. For whoever writes the next version. */
+	feedback?(feedback: Feedback): void | Promise<unknown>;
+}
+
+export interface Feedback {
+	/** The same id again replaces what was sent before: a line of text came later, or it was taken back. */
+	id: string;
+	kind: 'wasted' | 'missing';
+	about: 'paragraph' | 'hunk' | 'example';
+	/** Headings around it, the outermost first. */
+	sections: string[];
+	/** The first sentence of its paragraph. */
+	paragraph?: string;
+	/** The paragraph's lines in the tour. */
+	source?: { startLine: number; endLine: number };
+	/** For a hunk. */
+	file?: string;
+	startLine?: number;
+	endLine?: number;
+	/** For an example: its program. */
+	program?: string;
+	text?: string;
+	/** Taken back. */
+	withdrawn?: boolean;
+	/** Which version of the pull request the tour describes. */
+	headSha?: string;
 }
 
 /** `hand`: a click or a key. `reading`: it was in view long enough. */

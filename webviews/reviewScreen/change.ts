@@ -92,6 +92,8 @@ export interface ChangeContext {
 	folded(change: Change, open: boolean): void;
 	/** How much of a change was read, while it is not viewed. */
 	readOf(change: Change): { read: number; of: number } | undefined;
+	/** The button that says what a change was worth. */
+	feedbackButton(change: Change): HTMLElement | undefined;
 }
 
 const tokensOf = new WeakMap<Row[], Token[][] | null>();
@@ -209,6 +211,7 @@ export class ChangeView {
 			h('div', { class: 'ctr-tools' },
 				this.wider,
 				ctx.host.openFile && h('button', { type: 'button', class: 'ctr-tool', disabled: !!files, title: files ?? 'Open the file (o)', 'aria-label': 'Open the file', on: { click: () => ctx.openFile(change) } }, icon('open')),
+				ctx.feedbackButton(change),
 			),
 			(summary || options.note) && h('div', { class: 'ctr-summary' }, summary && renderInline(parseInline(summary), ctx.links), options.note),
 		);

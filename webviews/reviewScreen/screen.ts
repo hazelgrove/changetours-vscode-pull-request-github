@@ -7,8 +7,8 @@ import { type ChangeContext, ChangeView, codeBlock, Drawer, LINE } from './chang
 import { type Draft, threadElement, writer } from './comments';
 import { h, icon, plural, scopeOf } from './dom';
 import { captionOf, type Example, liveExample, parseInfo } from './example';
-import { Strip } from './strip';
-import type { Appearance, Layout, MarkedBy, MountedReview, ReadingRules, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
+import { feedbackButton, FeedbackStrip, Strip } from './feedback';
+import type { Appearance, Feedback, Layout, MarkedBy, MountedReview, ReadingRules, ReviewData, ReviewHost, ReviewMemory, ReviewNote, ReviewThread, SavedPosition, Side } from './host';
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
@@ -62,6 +62,7 @@ export class Screen implements MountedReview {
 	private readonly reading?: Reading;
 	private readonly watcher?: Watcher;
 	private readonly strip = new Strip();
+	private readonly feedback?: FeedbackStrip;
 	private layout: Layout;
 	private keysOn: boolean;
 	private view: View = 'tour';
@@ -111,6 +112,9 @@ export class Screen implements MountedReview {
 			this.reading = new Reading(this.rules);
 			this.reading.restore(memory?.read ?? {});
 		}
+		if (host.feedback) {
+			this.feedback = new FeedbackStrip(this.strip, f => host.feedback!(f), () => this.scroller.focus({ preventScroll: true }));
+		}
 		this.layout = initial.memory?.layout ?? 'auto';
 		this.keysOn = initial.memory?.keys ?? true;
 		this.links = { follow: href => this.follow(href) };
@@ -155,6 +159,7 @@ export class Screen implements MountedReview {
 			openFile: (c, row) => this.openFile(c, row),
 			folded: () => this.watcher?.look(),
 			readOf: c => this.reading && { read: this.reading.count(c.marks.join()), of: c.added + c.removed },
+			feedbackButton: c => this.feedback && feedbackButton(() => this.root, kind => this.give(kind, { change: c })),
 		};
 		if (this.reading) {
 			this.watcher = new Watcher(this.scroller, this.rules, this.reading, {
@@ -472,9 +477,16 @@ export class Screen implements MountedReview {
 		el.dataset.p = String(p.index);
 		el.append(renderBlocks(p.prose, this.links));
 		const { host, data } = this;
+		const tools: HTMLElement[] = [];
 		if (host.postComment && data.tourFile && p.source) {
 			const off = data.unavailable?.comments;
-			el.append(h('button', { type: 'button', class: 'ctr-tool ctr-on-text', disabled: !!off, title: off ?? 'Comment on this paragraph (Shift+C)', 'aria-label': 'Comment on this paragraph', on: { click: () => this.commentOnText(p) } }, icon('comment')));
+			tools.push(h('button', { type: 'button', class: 'ctr-tool', disabled: !!off, title: off ?? 'Comment on this paragraph (Shift+C)', 'aria-label': 'Comment on this paragraph', on: { click: () => this.commentOnText(p) } }, icon('comment')));
+		}
+		if (this.feedback) {
+			tools.push(feedbackButton(() => this.root, kind => this.give(kind, { passage: p })));
+		}
+		if (tools.length > 0) {
+			el.append(h('div', { class: 'ctr-on-text' }, ...tools));
 		}
 		const talk = h('div', { class: 'ctr-talk' });
 		el.append(talk);
@@ -500,6 +512,9 @@ export class Screen implements MountedReview {
 		const side: Node[] = p.asides.map((a, index) => {
 			const el = this.aside(a.block);
 			this.asides.push({ el, passage: p, index });
+			if (this.feedback && a.block.t !== 'table' && parseInfo(a.block.info).flags.live) {
+				el.querySelector('figcaption')?.append(feedbackButton(() => this.root, kind => this.give(kind, { passage: p, aside: index })));
+			}
 			return el;
 		});
 		let file = '';
@@ -1101,6 +1116,10 @@ export class Screen implements MountedReview {
 		return `${c.hunk.file}:${c.hunk.startLine}`;
 	}
 
+	private headSha(): string | undefined {
+		return this.data.pullRequest?.headSha ?? this.review.doc.headSha;
+	}
+
 	private back(): void {
 		const last = this.history.pop();
 		if (!last) {
@@ -1420,6 +1439,47 @@ export class Screen implements MountedReview {
 		this.announce(text);
 	}
 
+	// ------------------------------------------------------------ feedback
+
+	private give(kind: Feedback['kind'], on: { change?: Change; passage?: Passage; aside?: number }): void {
+		const { change } = on;
+		const p = on.passage ?? change?.passage ?? change?.places[0]?.passage;
+		const sections: string[] = [];
+		for (let s = p?.section; s; s = s.parent) {
+			sections.unshift(s.titleText);
+		}
+		const block = on.aside === undefined ? undefined : p!.asides[on.aside].block;
+		const feedback: Feedback = {
+			id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+			kind, about: change ? 'hunk' : block ? 'example' : 'paragraph', sections,
+			paragraph: p && inlineText(leadOf(p)) || undefined, source: p?.source,
+			...(change && { file: change.hunk.file, startLine: change.hunk.startLine, endLine: change.hunk.endLine }),
+			...(block?.t === 'code' && { program: block.text }),
+			headSha: this.headSha(),
+		};
+		const where = change ? `${this.ctx.nameOf(change.hunk.file)} line ${change.hunk.startLine}` : block ? 'the example' : 'the paragraph';
+		this.feedback!.give(feedback, where);
+		this.announce(where);
+	}
+
+	/** The example the reader is in, else the change here, else the paragraph. */
+	private giveHere(kind: Feedback['kind']): void {
+		if (!this.feedback) {
+			return;
+		}
+		const active = scopeOf(this.root).activeElement;
+		const aside = this.asides.find(a => a.el.matches('.ctr-live') && a.el.contains(active));
+		const change = this.view === 'files' ? this.fileChange : this.place.change;
+		const passage = this.review.passages[this.place.passage];
+		if (aside) {
+			this.give(kind, { passage: aside.passage, aside: aside.index });
+		} else if (change) {
+			this.give(kind, { change });
+		} else if (passage && this.view === 'tour') {
+			this.give(kind, { passage });
+		}
+	}
+
 	private marksOf(passages: Passage[]): string[] {
 		return passages.flatMap(p => p.changes.length > 0 ? p.changes.flatMap(c => c.marks) : [p.mark]);
 	}
@@ -1709,7 +1769,7 @@ export class Screen implements MountedReview {
 
 	/** Whether a key does anything with this host. */
 	private can(action: string): boolean {
-		return action in this.actions && (this.reading !== undefined || action !== 'undoReading');
+		return action in this.actions && (this.feedback !== undefined || action !== 'wasted' && action !== 'missing') && (this.reading !== undefined || action !== 'undoReading');
 	}
 
 	private readonly actions: Record<string, () => void> = {
@@ -1724,6 +1784,8 @@ export class Screen implements MountedReview {
 		markSection: () => this.toggleSectionMark(),
 		nextUnviewed: () => this.nextUnviewed(),
 		undoReading: () => this.undoReading(),
+		wasted: () => this.giveHere('wasted'),
+		missing: () => this.giveHere('missing'),
 		nextNote: () => this.moveNote(1),
 		previousNote: () => this.moveNote(-1),
 		comment: () => this.comment(),

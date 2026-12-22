@@ -17,6 +17,9 @@
 	const log = window.hostLog = [];
 
 	const makeHost = name => ({
+		...(query.has('record') ? {
+			feedback: feedback => { log.push(['feedback', feedback]); return wait(50); },
+		} : {}),
 		openFile: t => { log.push(['openFile', t]); },
 		openLink: url => { log.push(['openLink', url]); if (!query.has('test')) window.open(url, '_blank', 'noopener'); },
 		remember: memory => { log.push(['remember', memory]); localStorage.setItem(`review:${name}`, JSON.stringify(memory)); },

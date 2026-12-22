@@ -21,6 +21,8 @@ export const KEYS: { keys: string[]; show: string; action: string; text: string;
 	{ keys: ['V'], show: 'V', action: 'markSection', text: 'Mark the whole section (or file)', group: 'Review' },
 	{ keys: ['u'], show: 'u', action: 'nextUnviewed', text: 'Next change not viewed', group: 'Review' },
 	{ keys: ['z'], show: 'z', action: 'undoReading', text: 'Take back the latest marks set by reading', group: 'Review' },
+	{ keys: ['x'], show: 'x', action: 'wasted', text: 'This wasted my attention', group: 'Review' },
+	{ keys: ['X'], show: 'X', action: 'missing', text: 'Something is missing here', group: 'Review' },
 	{ keys: ['f'], show: 'f', action: 'nextNote', text: 'Next finding', group: 'Review' },
 	{ keys: ['F'], show: 'F', action: 'previousNote', text: 'Previous finding', group: 'Review' },
 	{ keys: ['c'], show: 'c', action: 'comment', text: 'Comment on this code, or on the lines selected in it', group: 'Review' },

@@ -622,6 +622,32 @@ test('one key takes the latest automatic marks back; what was cleared stays clea
 	assert.deepStrictEqual(await checked(page), []);
 });
 
+test('one key says that something wasted attention or was missing', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN), { query: '&record' });
+	const said = () => page.evaluate(() => window.hostLog.filter(([what]) => what === 'feedback').map(([, f]) => f));
+	await keys(page, 'n', 'x');
+	const [first] = await said();
+	assert.deepStrictEqual([first.kind, first.about, first.file], ['wasted', 'hunk', 'src/language/statics/Typ.re']);
+	assert.ok(first.startLine > 0 && first.sections.length > 0 && first.paragraph.length > 10 && first.source.startLine > 0);
+	// The keys go on working at once.
+	const text = (await here(page)).text;
+	await keys(page, 'j');
+	assert.notStrictEqual((await here(page)).text, text);
+	await keys(page, 'X', 'X');
+	await page.keyboard.type('What of j and k?');
+	await keys(page, 'Enter');
+	const [, missing, why] = await said();
+	assert.deepStrictEqual([missing.kind, missing.text, why.id, why.text], ['missing', undefined, missing.id, 'What of j and k?']);
+	assert.strictEqual(await page.locator('.ctr-strip').isVisible(), false);
+	await keys(page, 'g', 'j', 'j');
+	const live = page.locator('.ctr-live').first();
+	await live.locator('.ctr-more').click();
+	await page.locator('.ctr-menu').getByText('Something is missing').click();
+	await page.locator('.ctr-strip').getByText('Take back').click();
+	const last = (await said()).slice(-2);
+	assert.ok(last[0].about === 'example' && last[0].program.includes('type List(a)') && !last[0].withdrawn && last[1].withdrawn && last[0].id === last[1].id);
+});
+
 test('600 hunks open in under a second and scroll without stutter', { skip }, async t => {
 	const page = await open(t, 'synthetic', make());
 	const opened = await page.evaluate(() => window.openedIn);

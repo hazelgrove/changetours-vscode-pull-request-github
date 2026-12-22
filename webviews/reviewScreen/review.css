@@ -87,6 +87,7 @@
 .ctr .ctr-primary { color: var(--ctr-on-accent); background: var(--ctr-accent); font-size: 13px; font-weight: 600; line-height: 28px; padding: 0 12px; }
 .ctr .ctr-tool { display: grid; place-content: center; min-width: 28px; height: 28px; color: var(--ctr-dim); }
 .ctr .ctr-tool:hover:enabled { color: var(--ctr-text); background: var(--ctr-hover); }
+.ctr-more .ctr-icon { stroke-width: 2.2; }
 .ctr .ctr-tool.is-failed { color: var(--ctr-error); }
 
 /* ---- bar ---- */
@@ -179,8 +180,8 @@
 .ctr img { max-width: 100%; }
 .ctr hr { border: 0; border-top: 1px solid var(--ctr-line); margin: 1.4em 0; }
 .ctr kbd { font: 12px/1 var(--ctr-mono); border: 1px solid var(--ctr-line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; }
-.ctr .ctr-on-text { position: absolute; right: -8px; top: -30px; margin: 0; opacity: 0; }
-.ctr-passage:hover .ctr-on-text, .ctr-on-text:focus-visible { opacity: 1; }
+.ctr .ctr-on-text { position: absolute; right: -8px; top: -30px; margin: 0; opacity: 0; display: flex; }
+.ctr-passage:hover .ctr-on-text, .ctr-on-text:focus-within { opacity: 1; }
 .ctr-talk:empty { display: none; }
 
 .ctr-ending { margin-top: 32px; }
@@ -271,6 +272,8 @@
 .ctr th { font-weight: 600; font-size: 13px; color: var(--ctr-dim); }
 .ctr figcaption { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--ctr-dim); min-height: 28px; }
 .ctr figcaption > .ctr-quiet { margin-left: auto; }
+.ctr figcaption > .ctr-more { opacity: 0; margin-left: -8px; }
+.ctr figure:is(:hover, :focus-within) .ctr-more { opacity: 1; }
 .ctr-plotbox { position: relative; }
 .ctr-svg { display: block; font: 12px var(--ctr-font); font-variant-numeric: tabular-nums; }
 .ctr-svg text { fill: var(--ctr-dim); }
@@ -331,9 +334,14 @@
 .ctr-outline .ctr-notes { margin-left: auto; align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; color: var(--ctr-warn); font-size: 12px; }
 .ctr-notes .ctr-icon { width: 12px; height: 12px; }
 
-/* ---- what was just done ---- */
+/* ---- what was just done, and the choice of what to say ---- */
 .ctr-strip { position: absolute; z-index: 6; inset: auto 12px 16px; margin: 0 auto; width: fit-content; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 7px 8px 7px 16px; font-size: 13.5px; line-height: 28px; background: var(--ctr-bg); border: 1px solid var(--ctr-line); border-radius: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / .16); }
 .ctr-strip-text { padding-right: 8px; }
+.ctr-strip input { flex: 1 1 auto; width: 240px; min-width: 160px; height: 28px; font: inherit; line-height: 1.4; color: inherit; background: var(--ctr-bg); border: 1px solid var(--ctr-control); border-radius: 6px; padding: 0 10px; }
+.ctr-strip input::placeholder { color: var(--ctr-dim); opacity: 1; }
+.ctr-menu { position: absolute; z-index: 6; padding: 5px; background: var(--ctr-bg); border: 1px solid var(--ctr-line); border-radius: 8px; box-shadow: 0 6px 24px rgb(0 0 0 / .16); font-size: 13.5px; line-height: 30px; }
+.ctr-menu button { display: flex; align-items: center; justify-content: space-between; gap: 24px; width: 100%; padding: 0 10px; }
+.ctr-menu button:is(:hover, :focus) { background: var(--ctr-hover); }
 
 /* ---- all changes ---- */
 .ctr[data-view='files'] .ctr-page { padding-top: 12px; max-width: 1240px; }
@@ -368,7 +376,7 @@
 .ctr.is-narrow :is(.ctr-thread, .ctr-writer, .ctr-note) { margin-left: 8px; }
 .ctr.is-narrow :is(.ctr-talk > *, .ctr-outside > .ctr-note) { margin-left: 0; }
 @media (hover: none) {
-	.ctr-tools, .ctr-passage.is-here .ctr-on-text, .is-here .ctr-on-text { opacity: 1; }
+	.ctr-tools, .ctr-passage.is-here .ctr-on-text, .is-here .ctr-on-text, .ctr figcaption > .ctr-more { opacity: 1; }
 	.ctr-live-frame:not(.is-in) .ctr-live-hint { opacity: 1; }
 }
 
