@@ -1,0 +1,142 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Hannah Potter. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+import type { CodeTourDocument } from '../../src/github/codeTourMarkdown';
+
+/**
+ * Everything the review screen asks of its surroundings. The screen knows
+ * nothing else about where it runs. Every function is optional: a control
+ * whose function is missing is not shown.
+ */
+export interface ReviewHost {
+	/** Open a file at some lines, in whatever way shows it in its context. */
+	openFile?(target: FileTarget): void;
+	/** Lines `startLine..endLine` (1-based, inclusive) of a file before or after the change. Fewer lines mean the file ends there. */
+	loadLines?(target: LineTarget): Promise<string[]>;
+	/** Store this, and hand it back as `ReviewData.memory` next time. Plain JSON; called at most a few times a second. */
+	remember?(memory: ReviewMemory): void;
+	/** Post a comment on lines of a file; resolves to the new thread. */
+	postComment?(comment: NewComment): Promise<ReviewThread>;
+	/** Reply to a thread; resolves to the new comment. */
+	reply?(thread: ReviewThread, body: string): Promise<ReviewComment>;
+	/** Look again for a newer state of the pull request, and `update` the screen with it. */
+	refresh?(): void;
+	/** Follow a link. Without it, links open in a new tab. */
+	openLink?(url: string): void;
+	/**
+	 * Render a fenced block marked `live`. Without it, the program is shown as code.
+	 * An `iframe` needs `allow="focus-without-user-activation 'none'"` before its
+	 * `src`, or the page in it can take the keyboard when it loads.
+	 */
+	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
+}
+
+export type Side = 'old' | 'new';
+
+export interface LineTarget {
+	file: string;
+	/** The path before the change, when it differs. */
+	previousFile?: string;
+	side: Side;
+	startLine: number;
+	endLine: number;
+}
+
+export interface FileTarget extends LineTarget {
+	/** The hunk the request came from, when there is one. */
+	patch?: string;
+}
+
+export interface NewComment extends LineTarget {
+	body: string;
+}
+
+export interface ReviewComment {
+	id: string;
+	author?: string;
+	/** ISO 8601. */
+	createdAt?: string;
+	/** Markdown. */
+	body: string;
+	url?: string;
+}
+
+export interface ReviewThread {
+	id: string;
+	file: string;
+	side: Side;
+	startLine: number;
+	endLine: number;
+	resolved?: boolean;
+	comments: ReviewComment[];
+}
+
+export type Appearance = 'light' | 'dark';
+
+export interface ExampleOptions {
+	/** First word of the info string, e.g. `hazel`. */
+	language: string;
+	/** The other words: `live compare height=300` is `{ live: true, compare: true, height: '300' }`. */
+	flags: Record<string, string | true>;
+	/** With `compare` the program is rendered twice, before and after the change. */
+	side?: 'before' | 'after';
+	appearance: Appearance;
+}
+
+export interface ExampleView {
+	update(program: string, options: ExampleOptions): void;
+	unmount(): void;
+}
+
+/** What the reviewer has done so far. Opaque to the host. */
+export interface ReviewMemory {
+	viewed: string[];
+	position?: SavedPosition;
+	layout?: Layout;
+	/** False when the reviewer turned single-letter keys off. */
+	keys?: boolean;
+}
+
+export type Layout = 'auto' | 'single';
+
+export interface SavedPosition {
+	passage: string;
+	section?: string;
+	change?: string;
+	/** Pixels between the top of the paragraph and the top of the screen. */
+	offset?: number;
+}
+
+/** One file of the pull request as it is now; `patch` is the unified diff without file headers, as GitHub gives it. */
+export interface PullRequestFile {
+	file: string;
+	previousFile?: string;
+	patch?: string;
+}
+
+export interface ReviewData {
+	/** The text of a `.changetour.md` file, or the parsed document. */
+	tour: string | CodeTourDocument;
+	/**
+	 * The pull request as it is now. Optional. With it, All changes is
+	 * complete, and the screen says which hunks changed since the tour was
+	 * written and which are not in it.
+	 */
+	pullRequest?: { headSha?: string; files: PullRequestFile[] };
+	threads?: ReviewThread[];
+	memory?: ReviewMemory;
+	/** Repository path of the tour itself; with it, paragraphs can be commented on. */
+	tourFile?: string;
+	/** Why something the host can do is not possible at the moment, in a sentence. */
+	unavailable?: { comments?: string; files?: string };
+	/** Default: what the browser says. */
+	appearance?: Appearance;
+}
+
+export interface MountedReview {
+	/** Replace the given parts of the data; the reviewer keeps their place. */
+	update(changes: Partial<Omit<ReviewData, 'memory'>>): void;
+	unmount(): void;
+}
