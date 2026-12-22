@@ -1323,7 +1323,7 @@ export function serializeCodeTourMarkdown(doc: CodeTourDocument): string {
 		lines.push(EXCLUDED_SECTION_SENTINEL);
 		lines.push('');
 		for (const e of exclusions) {
-			lines.push(serializeExclusionMarker(e.file, e.startLine, e.endLine, e.reason));
+			lines.push(serializeExclusionMarker(e.file, e.startLine, e.endLine, e.fp, e.reason));
 		}
 		lines.push('');
 	}
