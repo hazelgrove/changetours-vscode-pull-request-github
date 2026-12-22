@@ -13,6 +13,7 @@
 /** @typedef {import('webpack').Configuration} WebpackConfig **/
 
 const execFile = require('child_process').execFile;
+const fs = require('fs');
 const path = require('path');
 const { EsbuildPlugin } = require('esbuild-loader');
 const ForkTsCheckerPlugin = require('fork-ts-checker-webpack-plugin');
@@ -151,6 +152,40 @@ async function getWebviewConfig(mode, env, entry) {
 		},
 		plugins: plugins,
 	};
+}
+
+/**
+ * The review screen for web pages: `dist/review-screen/change-tour-review.js`
+ * and `.css`, with a page to try it on.
+ * @param { 'production' | 'development' | 'none' } mode
+ * @param {{ esbuild?: boolean; }} env
+ * @returns { Promise<WebpackConfig> }
+ */
+async function getReviewScreenConfig(mode, env) {
+	const config = await getWebviewConfig(mode, env, { 'change-tour-review': './webviews/reviewScreen/page.ts' });
+	const testPage = path.join(__dirname, 'webviews', 'reviewScreen', 'testPage');
+	config.name = 'review-screen';
+	config.output = { ...config.output, path: path.resolve(__dirname, 'dist', 'review-screen') };
+	const rules = /** @type {any[]} */ (config.module?.rules);
+	config.module = {
+		rules: [
+			...rules.filter(r => !r.test.test('.css')),
+			// The stylesheet as it is, a file of its own.
+			{ test: /\.css$/, type: 'asset/resource', generator: { filename: 'change-tour-review.css' } },
+		],
+	};
+	config.plugins?.push({
+		apply(compiler) {
+			compiler.hooks.thisCompilation.tap('ReviewScreenTestPage', compilation => {
+				for (const name of ['index.html', 'testPage.js']) {
+					const file = path.join(testPage, name);
+					compilation.fileDependencies.add(file);
+					compilation.emitAsset(name, new webpack.sources.RawSource(fs.readFileSync(file)));
+				}
+			});
+		},
+	});
+	return config;
 }
 
 /**
@@ -304,7 +339,8 @@ async function getExtensionConfig(target, mode, env) {
 			rules: [
 				{
 					exclude: /node_modules/,
-					include: [path.join(__dirname, 'src'), path.join(__dirname, 'common')],
+					// The review screen is there for its unit tests.
+					include: [path.join(__dirname, 'src'), path.join(__dirname, 'common'), path.join(__dirname, 'webviews', 'reviewScreen')],
 					test: /\.tsx?$/,
 					use: env.esbuild
 						? {
@@ -452,5 +488,6 @@ module.exports =
 				'webview-create-pr-view-new': './webviews/createPullRequestViewNew/index.ts',
 				'webview-code-tour-editor': './webviews/codeTourEditorView/index.ts',
 			}),
+			getReviewScreenConfig(mode, env),
 		]);
 	};

@@ -7,7 +7,9 @@
 build/**
 out/**
 dist/browser/test/**
+dist/review-screen/**
 documentation/**
+examples/**
 node_modules/**
 scripts/**
 !scripts/*-change-tour.js

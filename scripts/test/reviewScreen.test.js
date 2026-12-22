@@ -1,0 +1,417 @@
+/*---------------------------------------------------------------------------------------------
+ *  Copyright (c) 2026 Hannah Potter. All rights reserved.
+ *  Licensed under the MIT License. See License.txt in the project root for license information.
+ *--------------------------------------------------------------------------------------------*/
+
+
+// The review screen in a real browser, on its test page.
+//
+//   npm run bundle:review-screen && npm run test:review-screen
+//
+// Needs Playwright's Chromium (`npx playwright-core install chromium`), or
+// CHROMIUM=<path to a Chromium>. REVIEW_SCREEN is the folder with the built
+// page (default dist/review-screen), PORT a free port.
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const { after, before, test } = require('node:test');
+const { make } = require('../review-screen/makeSyntheticTour');
+const { serve } = require('../review-screen/serve');
+
+const root = path.join(__dirname, '..', '..');
+const built = process.env.REVIEW_SCREEN || path.join(root, 'dist', 'review-screen');
+const port = parseInt(process.env.PORT || '8124', 10);
+const skip = fs.existsSync(path.join(built, 'change-tour-review.js')) ? false : `not built: ${built}`;
+const example = name => fs.readFileSync(path.join(root, 'examples', name), 'utf8');
+const DESIGN = 'design-first.changetour.md';
+const REAL = '2339.changetour.md';
+// Whatever a live example would load: a page that takes the keyboard.
+const GREEDY = '<!DOCTYPE html><body style="height:3000px"><input autofocus><script>window.focus();document.querySelector("input").focus()</script>';
+
+let server;
+let browser;
+
+before(async () => {
+	if (!skip) {
+		const { chromium } = require(process.env.PLAYWRIGHT || 'playwright-core');
+		[server, browser] = await Promise.all([serve(port, built), chromium.launch({ executablePath: process.env.CHROMIUM })]);
+	}
+});
+after(async () => {
+	await browser?.close();
+	server?.close();
+});
+
+const concurrently = { skip, concurrency: true };
+
+/** A page with a tour open in it. `more` goes to `mount`. */
+async function open(t, name, tour, { width = 1440, height = 900, more, setup, ...options } = {}) {
+	const page = await browser.newPage({ viewport: { width, height }, ...options });
+	page.setDefaultTimeout(5000);
+	const errors = [];
+	page.on('pageerror', e => errors.push(e.stack));
+	t.after(async () => {
+		await page.close();
+		assert.deepStrictEqual(errors, []);
+	});
+	await page.route(/^https:/, r => r.fulfill({ contentType: 'text/html', body: GREEDY }));
+	await page.goto(`http://127.0.0.1:${port}/?test`);
+	await setup?.(page);
+	await page.evaluate(([n, text, m]) => window.openTour(n, text, m), [name, tour, more]);
+	return page;
+}
+
+const keys = async (page, ...list) => {
+	for (const k of list) {
+		await page.keyboard.press(k);
+	}
+};
+const settle = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 30)))));
+/** What the screen says is being read, and whether that is on the screen. */
+const here = page => page.evaluate(() => {
+	const seen = el => { const r = el?.getBoundingClientRect(); return !!r && r.bottom > 60 && r.top < innerHeight - 20; };
+	// Of a folded section, its heading stands for the text.
+	const text = document.querySelector('.ctr-head.is-here, .ctr-row.is-here .ctr-passage, .ctr-passage.is-here');
+	const change = document.querySelector('.ctr-change.is-here');
+	return {
+		text: text?.querySelector('p, h2, h3, h4')?.textContent ?? '', textSeen: seen(text), section: document.querySelector('.ctr-place').textContent,
+		outline: document.querySelector('.ctr-outline [aria-current] span')?.textContent,
+		change: change?.getAttribute('aria-label') ?? '', changeSeen: seen(change), together: !change || !text.matches('.ctr-passage') || !!change.closest('.ctr-row')?.contains(text),
+	};
+});
+const progress = page => page.locator('.ctr-progress').getAttribute('title');
+const lines = (page, scope = '.ctr-change.is-here') => page.locator(`${scope} .ctr-l`).count();
+
+test('text and code are always about the same paragraph', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	const seen = new Set();
+	await keys(page, 'J');
+	for (let i = 0; i < 25; i++) {
+		await page.mouse.move(1000, 500);
+		await page.mouse.wheel(0, 700);
+		await settle(page);
+		const at = await here(page);
+		assert.ok(at.together && at.textSeen, JSON.stringify(at));
+		assert.strictEqual(at.outline, at.section);
+		seen.add(at.section);
+	}
+	assert.ok(seen.size > 2, [...seen].join());
+});
+
+test('clicking code finds its paragraph, clicking text its code', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN), { height: 1600 });
+	const row = page.locator('.ctr-row:has(.ctr-change)').nth(1);
+	await row.locator('.ctr-t').first().click();
+	const wanted = await row.locator('.ctr-passage p').first().textContent();
+	assert.strictEqual((await here(page)).text, wanted);
+	const other = page.locator('.ctr-row:has(.ctr-change)').first();
+	await other.locator('.ctr-passage p').first().click();
+	const at = await here(page);
+	assert.strictEqual(at.text, await other.locator('.ctr-passage p').first().textContent());
+	assert.ok(at.change);
+});
+
+test('the keys go through the whole tour, and back', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	const texts = [];
+	for (let i = 0; i < 40; i++) {
+		const at = await here(page);
+		if (at.text === texts[texts.length - 1]) {
+			break;
+		}
+		assert.ok(at.textSeen, JSON.stringify(at));
+		texts.push(at.text);
+		await keys(page, 'j');
+	}
+	assert.ok(texts.length > 5);
+	for (const wanted of texts.slice(0, -1).reverse()) {
+		await keys(page, 'k');
+		if ((await here(page)).text !== wanted) {
+			// From the middle of a paragraph, back goes to its beginning first.
+			await keys(page, 'k');
+		}
+		assert.strictEqual((await here(page)).text, wanted);
+	}
+	const { section } = await here(page);
+	await keys(page, 'J', 'J');
+	assert.notStrictEqual((await here(page)).section, section);
+	await keys(page, 'b', 'g');
+	assert.strictEqual(await page.locator('.ctr-scroll').evaluate(e => e.scrollTop), 0);
+});
+
+test('every key in the list does something, and `?` shows the list', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	await keys(page, 'j', 'j', '?');
+	const listed = await page.locator('.ctr-keys kbd').allTextContents();
+	assert.ok(listed.length > 15);
+	await keys(page, 'Escape');
+	await keys(page, '/', 'x', 'Escape');
+	assert.strictEqual(await page.locator('.ctr-search').count(), 0);
+	await keys(page, '/');
+	await page.keyboard.type('Trampoline');
+	await page.locator('.ctr-hit').first().waitFor();
+	assert.ok(await page.locator('.ctr-hit.is-code').count() > 0);
+	await keys(page, 'Enter');
+	assert.strictEqual((await here(page)).section, 'A pausable trampoline');
+	await keys(page, 'n', 'o');
+	const [, target] = await page.evaluate(() => window.hostLog.find(([what]) => what === 'openFile'));
+	assert.ok(target.file && target.startLine > 0);
+	await keys(page, 'l');
+	assert.strictEqual(await page.locator('.ctr.is-single').count(), 1);
+	await keys(page, 'l', 's');
+	assert.strictEqual(await page.locator('.ctr-outline').isVisible(), false);
+	await keys(page, 'a');
+	assert.strictEqual(await page.locator('.ctr-file').count() > 0, true);
+});
+
+test('viewed goes on, counts, and comes back with the place', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	await keys(page, 'n', 'v', 'v', 'v');
+	assert.strictEqual(await progress(page), '3 of 203 changes viewed');
+	await page.waitForTimeout(500);
+	const before = await here(page);
+	const top = await page.locator('.ctr-row.is-here').evaluate(e => Math.round(e.getBoundingClientRect().top));
+	await page.reload();
+	await page.evaluate(([n, text]) => window.openTour(n, text), [REAL, example(REAL)]);
+	assert.deepStrictEqual(await here(page), before);
+	assert.ok(Math.abs(top - await page.locator('.ctr-row.is-here').evaluate(e => Math.round(e.getBoundingClientRect().top))) <= 1);
+	assert.strictEqual(await progress(page), '3 of 203 changes viewed');
+	await keys(page, 'Shift+V');
+	const { section } = await here(page);
+	assert.strictEqual(await page.locator('.ctr-outline [aria-current] .ctr-dim').textContent(), '✓', section);
+});
+
+test('after a push only changed hunks lose their mark', concurrently, async t => {
+	const page = await open(t, 'synthetic', make());
+	await page.evaluate(() => document.querySelectorAll('.ctr-head.depth-0 input').forEach(i => i.checked || i.click()));
+	assert.strictEqual(await progress(page), '600 of 600 changes viewed');
+	const pushed = make({ pushed: true });
+	const changed = new Set(pushed.split('<details open>').filter(h => h.includes('+pushed_afterwards')).map(h => h.split('```diff')[1])).size;
+	assert.ok(changed > 40);
+	const at = await page.evaluate(text => {
+		window.mounted.update({ tour: text });
+		const open = [...document.querySelectorAll('.ctr-change')].filter(c => !c.querySelector('input').checked);
+		return { open: open.length, title: document.querySelector('.ctr-progress').title };
+	}, pushed);
+	assert.strictEqual(at.title, `${600 - at.open} of 600 changes viewed`);
+	// A changed hunk may stand in several places.
+	assert.ok(at.open >= changed && at.open < changed * 1.5, `${at.open} lost, ${changed} changed`);
+});
+
+test('only the lines that matter are open; the rest opens in place', concurrently, async t => {
+	const added = Array.from({ length: 300 }, (_, i) => `+let line_${i + 1} = ${i};`);
+	const block = marks => ['<details open>', '<summary><code>big.ml</code> · x</summary>', '', `<!-- changetour:hunk file=big.ml highlights=${marks} -->`, '', '```diff', '@@ -0,0 +1,300 @@', ...added, '```', '', '</details>', ''];
+	const tour = ['---', 'schemaVersion: 1', '---', '# T', '', '## One', '', 'First.', '', ...block('new:100-101'), '## Two', '', 'Second.', '', ...block('new:200-201')].join('\n');
+	const page = await open(t, 'folds', tour);
+	assert.strictEqual(await lines(page), 8);
+	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['96 more lines', '196 more lines']);
+	const y = await page.locator('.ctr-change.is-here .ctr-fold').first().evaluate(e => e.getBoundingClientRect().top);
+	await page.locator('.ctr-change.is-here .ctr-fold').first().click();
+	await settle(page);
+	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-l').first().evaluate(e => e.getBoundingClientRect().top), y);
+	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['196 more lines']);
+	await keys(page, 'e');
+	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-fold').count(), 0);
+	await keys(page, 'J');
+	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['196 more lines', '96 more lines']);
+	// One hunk in two places: one entry in All changes, with the way back to both.
+	await keys(page, 'a');
+	assert.strictEqual(await page.locator('.ctr-file .ctr-change').count(), 1);
+	assert.deepStrictEqual(await page.locator('.ctr-where button').allTextContents(), ['One', 'Two']);
+	await page.locator('.ctr-where button').first().click();
+	assert.strictEqual((await here(page)).section, 'One');
+});
+
+test('comments are posted, failures keep the text, replies arrive', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL));
+	await keys(page, 'n', 'c');
+	await page.keyboard.type('please fail');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-writer .ctr-error:not(:empty)').waitFor();
+	assert.strictEqual(await page.locator('.ctr-writer textarea').inputValue(), 'please fail');
+	await page.locator('.ctr-writer textarea').fill('A **real** question');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-thread strong', { hasText: 'real' }).waitFor();
+	await page.locator('.ctr-thread button', { hasText: 'Reply' }).click();
+	await page.keyboard.type('and an answer');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-comment').nth(1).waitFor();
+	// Letters typed in a comment are not commands.
+	assert.strictEqual(await progress(page), '0 of 203 changes viewed');
+	await keys(page, 'Shift+C');
+	await page.keyboard.type('On the text.');
+	await keys(page, 'Control+Enter');
+	await page.locator('.ctr-talk .ctr-thread').waitFor();
+	const sent = await page.evaluate(() => window.hostLog.filter(([what]) => what === 'postComment').pop()[1]);
+	assert.strictEqual(sent.file, `.changetours/${REAL}`);
+	assert.ok(example(REAL).split('\n').slice(sent.startLine - 1, sent.endLine).join(' ').length > 10);
+});
+
+test('an example takes neither keys nor scrolling before it is asked to', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	await keys(page, 'j', 'j');
+	await page.locator('.ctr-live iframe').nth(1).waitFor();
+	await page.waitForTimeout(700);
+	const frames = page.frames().filter(f => f.url().startsWith('https:'));
+	assert.strictEqual(frames.length, 2);
+	const before = await here(page);
+	await keys(page, 'j', 'j');
+	assert.notStrictEqual((await here(page)).text, before.text);
+	for (const f of frames) {
+		assert.strictEqual(await f.evaluate(() => document.querySelector('input').value), '');
+	}
+	await keys(page, 'k', 'k');
+	const box = await page.locator('.ctr-live-frame').first().boundingBox();
+	await page.mouse.move(box.x + 40, box.y + 40);
+	const top = await page.locator('.ctr-scroll').evaluate(e => e.scrollTop);
+	await page.mouse.wheel(0, 120);
+	await settle(page);
+	assert.ok(await page.locator('.ctr-scroll').evaluate(e => e.scrollTop) > top);
+	assert.deepStrictEqual(await page.locator('.ctr-live').first().locator('.ctr-live-side').allTextContents(), ['Before', 'After']);
+	const size = await page.locator('.ctr-live-frame').first().boundingBox();
+	assert.strictEqual(size.height, box.height);
+});
+
+test('without a way to render examples the program is shown', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN), {
+		setup: p => p.evaluate(() => {
+			const { mount } = window.ChangeTourReview;
+			window.ChangeTourReview.mount = (el, _host, data) => mount(el, {}, data);
+		}),
+	});
+	assert.strictEqual(await page.locator('.ctr-live').count(), 0);
+	assert.ok(await page.locator('.ctr-block').count() > 0);
+	// Nor are there controls for what the page cannot do.
+	assert.strictEqual(await page.locator('[aria-label="Open the file"], .ctr-on-text').count(), 0);
+	await keys(page, 'j', 'n', 'c', 'o', 'w', 'v');
+});
+
+test('a plot has its table one click away', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	const plot = page.locator('figure:has(.ctr-svg)').first();
+	assert.ok(await plot.locator('svg [role=img], svg[role=img], svg[aria-label]').count() > 0);
+	assert.strictEqual(await plot.locator('table').isVisible(), false);
+	await plot.locator('button', { hasText: 'Table' }).click();
+	assert.strictEqual(await plot.locator('table').isVisible(), true);
+});
+
+test('says what changed since the tour was written', concurrently, async t => {
+	const tour = example(DESIGN);
+	const files = [{ file: 'src/new.ts', patch: '@@ -0,0 +1 @@\n+x' }];
+	const page = await open(t, DESIGN, tour, { more: { pullRequest: { headSha: 'abc', files } } });
+	assert.match(await page.locator('.ctr-notice').textContent(), /different in the pull request now.*1 change of the pull request is not in the tour/);
+	await page.locator('.ctr-notice button', { hasText: 'Show' }).click();
+	assert.match((await page.locator('.ctr-file.is-here').getAttribute('aria-label')), /new\.ts/);
+});
+
+test('one column on a phone, and nothing wider than it', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL), { width: 390, height: 844, hasTouch: true, isMobile: true });
+	for (const key of ['g', 'n', 'n', 'G', 'a', 'j']) {
+		await keys(page, key);
+		await settle(page);
+		const wide = await page.evaluate(() => [...document.querySelectorAll('.ctr *')].filter(e => !e.closest('.ctr-x, .ctr-table, .ctr-block, .ctr-sr') && e.getBoundingClientRect().right > innerWidth + 1 && getComputedStyle(e).visibility !== 'hidden' && e.getBoundingClientRect().width > 0 && !e.closest('.ctr-dir, .ctr-place')).slice(0, 3).map(e => e.className || e.tagName));
+		assert.deepStrictEqual(wide, [], key);
+	}
+	await keys(page, 'a', 'g', 'n');
+	const at = await page.evaluate(() => {
+		const row = document.querySelector('.ctr-row.is-here');
+		return [row.querySelector('.ctr-passage').getBoundingClientRect().bottom, row.querySelector('.ctr-change').getBoundingClientRect().top];
+	});
+	assert.ok(at[0] <= at[1]);
+});
+
+test('works in a shadow root, beside strong styles of the page', concurrently, async t => {
+	const page = await open(t, REAL, example(REAL), {
+		setup: async p => {
+			const css = fs.readFileSync(path.join(built, 'change-tour-review.css'), 'utf8');
+			await p.addStyleTag({ content: 'button:not(.a):not(.b):not(.c) { background: red !important }' });
+			await p.evaluate(text => {
+				const { mount } = window.ChangeTourReview;
+				window.ChangeTourReview.mount = (el, host, data) => {
+					const root = el.attachShadow({ mode: 'open' });
+					root.innerHTML = '<style></style><div style="height:100%"></div>';
+					root.firstChild.textContent = text;
+					return mount(root.lastChild, host, data);
+				};
+			}, css);
+		},
+	});
+	await keys(page, 'n', 'v', 'v', 'c');
+	await page.keyboard.type('jjj');
+	assert.strictEqual(await page.locator('.ctr-writer textarea').inputValue(), 'jjj');
+	assert.strictEqual(await progress(page), '2 of 203 changes viewed');
+	assert.notStrictEqual(await page.locator('.ctr-tool').first().evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(255, 0, 0)');
+});
+
+for (const appearance of ['light', 'dark']) {
+	test(`text has enough contrast (${appearance})`, concurrently, async t => {
+		const page = await open(t, DESIGN, example(DESIGN), { colorScheme: appearance, more: { pullRequest: { headSha: 'abc', files: [] } } });
+		const measure = () => page.evaluate(() => {
+			const canvas = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+			const rgb = (...colours) => {
+				canvas.clearRect(0, 0, 1, 1);
+				for (const c of colours) {
+					canvas.fillStyle = c;
+					canvas.fillRect(0, 0, 1, 1);
+				}
+				return [...canvas.getImageData(0, 0, 1, 1).data];
+			};
+			const light = ([r, g, b]) => [r, g, b].map(v => (v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((n, v, i) => n + v * [0.2126, 0.7152, 0.0722][i], 0);
+			const bad = new Set();
+			const walk = document.createTreeWalker(document.querySelector('.ctr'), NodeFilter.SHOW_TEXT);
+			for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+				const el = n.parentElement;
+				if (!n.data.trim() || !el.checkVisibility({ opacityProperty: true }) || el.closest('.ctr-sr, :disabled, iframe')) {
+					continue;
+				}
+				const behind = [];
+				for (let e = el; e; e = e.parentElement) {
+					behind.unshift(getComputedStyle(e).backgroundColor);
+				}
+				const style = getComputedStyle(el);
+				const back = rgb('#fff', ...behind);
+				const front = rgb('#fff', ...behind, el.closest('svg') ? style.fill : style.color);
+				const [a, b] = [light(back), light(front)].sort((x, y) => y - x);
+				const ratio = (a + 0.05) / (b + 0.05);
+				if (ratio < 4.5) {
+					bad.add(`${el.className?.baseVal ?? el.className} ${ratio.toFixed(2)} "${n.data.trim().slice(0, 20)}"`);
+				}
+			}
+			return [...bad];
+		});
+		const bad = [];
+		for (const key of ['g', 'n', 'n', 'J', 'J', 'G', 'a', '?']) {
+			await keys(page, key);
+			await settle(page);
+			bad.push(...await measure());
+		}
+		assert.deepStrictEqual(bad, []);
+	});
+}
+
+// Alone, after the others: a loaded machine would be measured instead.
+test('600 hunks open in under a second and scroll without stutter', { skip }, async t => {
+	const page = await open(t, 'synthetic', make());
+	const opened = await page.evaluate(() => window.openedIn);
+	assert.ok(opened < 1000, `opened in ${opened} ms`);
+	const drawn = await page.locator('.ctr-l').count();
+	assert.ok(drawn < 3000, `${drawn} lines drawn`);
+	const slow = await page.evaluate(async () => {
+		const box = document.querySelector('.ctr-scroll');
+		const times = [];
+		let last = performance.now();
+		for (let i = 0; i < 180; i++) {
+			box.scrollTop += 300;
+			await new Promise(requestAnimationFrame);
+			const now = performance.now();
+			times.push(now - last);
+			last = now;
+		}
+		times.sort((a, b) => a - b);
+		return { p95: times[Math.floor(times.length * 0.95)], max: times[times.length - 1] };
+	});
+	t.diagnostic(`opened in ${Math.round(opened)} ms; frames while scrolling: 95% within ${Math.round(slow.p95)} ms, longest ${Math.round(slow.max)} ms`);
+	assert.ok(slow.p95 < 34, JSON.stringify(slow));
+	assert.ok(await page.locator('.ctr-l').count() < 6000);
+});

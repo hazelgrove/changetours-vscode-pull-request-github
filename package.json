@@ -4646,6 +4646,8 @@
 		"watch:test": "tsc -w -p tsconfig.test.json",
 		"compile:node": "webpack --mode development --config-name extension:node --config-name webviews",
 		"compile:web": "webpack --mode development --config-name extension:webworker --config-name webviews",
+		"bundle:review-screen": "webpack --mode production --env esbuild --config-name review-screen",
+		"test:review-screen": "node --test scripts/test/reviewScreen.test.js",
 		"lint": "eslint --fix --cache . --ext .ts,.tsx",
 		"vscode:prepublish": "npm run clean && npm run bundle",
 		"package": "npx vsce package --no-yarn",
