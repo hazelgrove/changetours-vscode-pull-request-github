@@ -7,8 +7,9 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { render } from 'react-dom';
 import { ChangedFilesOverview } from './changesOverview';
 import { CodeTourEditor } from './codeTourEditor';
-import { CodeTourViewer, type ViewerInboxMessage } from './codeTourViewer';
+import type { ViewerInboxMessage } from './codeTourViewer';
 import { RateLimitBanner, type RateLimitNotice } from './rateLimitBanner';
+import { ReviewScreen } from './reviewScreenHost';
 
 import { type PrState } from './viewerModel';
 import { type CodeTourDocument, type HunkReference, parseCodeTourMarkdown, type TourNode } from '../../src/github/codeTourMarkdown';
@@ -73,7 +74,6 @@ function Root() {
 		const h = getMessageHandler((message: any) => {
 			switch (message.command) {
 				case 'codeTourEditor.initialize':
-					setDoc(message.data);
 					setActivePR(message.activePR);
 					if (message.initialEditMode !== undefined) {
 						setIsEditMode(!!message.initialEditMode);
@@ -89,6 +89,9 @@ function Root() {
 					if (message.diffLayout === 'inline' || message.diffLayout === 'sideBySide') {
 						setDiffLayout(message.diffLayout);
 					}
+					// Last: the review screen starts with the document, and by then
+					// needs the marks and the pull request above.
+					setDoc(message.data);
 					return;
 				case 'codeTourEditor.updateActivePR':
 					setActivePR(message.activePR);
@@ -482,20 +485,22 @@ function Root() {
 			<div className="code-tour-app-root">
 				{rateLimitBanner}
 				<div style={{ display: 'flex', width: '100%', height: '100%' }}>
-					<CodeTourViewer
+					<ReviewScreen
 						doc={doc}
 						activePR={activePR}
-						postMessage={msg => handler?.postMessage(msg) ?? Promise.resolve(undefined)}
+						postMessage={msg => handler?.postMessage(msg)}
 						inbox={viewerInbox}
 						onOpenDiff={onOpenDiff}
 						onCheckoutPR={onCheckoutPR}
 						initialViewedKeys={initialViewedKeys}
-						persistViewed={keys => { handler?.postMessage({ command: 'codeTourViewer.persistViewed', args: { keys } }); }}
+						persistViewed={keys => {
+							// Kept here too, for coming back from the edit mode.
+							setInitialViewedKeys(keys);
+							handler?.postMessage({ command: 'codeTourViewer.persistViewed', args: { keys } });
+						}}
 						tourFilePath={tourFilePath}
-						diffLayout={diffLayout}
 						prState={prState}
 						onRefreshPrState={onRefreshPrState}
-						changesData={changesData}
 					/>
 				</div>
 			</div>
