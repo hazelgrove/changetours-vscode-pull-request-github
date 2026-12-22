@@ -7,7 +7,10 @@
 	<link rel="stylesheet" href="change-tour-review.css">
 	<style>
 		html, body { height: 100%; margin: 0; }
-		#review { height: 100%; }
+		body { display: flex; flex-direction: column; }
+		#review { flex: 1; min-height: 0; }
+		#kept { display: none; margin: 0; padding: 0 16px; font: 12px/24px system-ui, sans-serif; color: light-dark(#59616b, #9da5ae); background: light-dark(#fff, #18191b); border-top: 1px solid light-dark(#e1e4e8, #33363b); color-scheme: light dark; }
+		body[data-log] #kept { display: block; }
 		#pick { font: 16px/1.5 system-ui, sans-serif; max-width: 30rem; margin: 20vh auto; padding: 0 1rem; }
 	</style>
 </head>
@@ -19,6 +22,7 @@
 		<p>Or drop a <code>.changetour.md</code> file here. It stays on this computer.</p>
 		<p id="problem" role="alert"></p>
 	</main>
+	<p id="kept">The server keeps a record: what was in view, marks, feedback.</p>
 	<script src="change-tour-review.js"></script>
 	<script src="testPage.js"></script>
 </body>

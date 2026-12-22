@@ -5,7 +5,8 @@
 
 // A page around the review screen that keeps everything in memory (and what
 // the reviewer did, per tour, in localStorage). Open a tour with the button,
-// by dropping it, or with `?tour=<url>`. `&notes=<url>` adds findings.
+// by dropping it, or with `?tour=<url>`. `&notes=<url>` adds findings. When
+// `serve.mjs --log` serves it, reading and feedback are kept there.
 /* global ChangeTourReview */
 (() => {
 	const query = new URLSearchParams(location.search);
@@ -15,11 +16,20 @@
 	let comments = 0;
 	const wait = ms => new Promise(r => setTimeout(r, ms));
 	const log = window.hostLog = [];
+	const kept = 'log' in document.body.dataset;
 
-	const makeHost = name => ({
-		...(query.has('record') ? {
-			record: events => { log.push(['record', events]); },
-			feedback: feedback => { log.push(['feedback', feedback]); return wait(50); },
+	/** `keepalive` lets the last batch arrive when the page is being closed. */
+	const send = async (session, tour, events) => {
+		const body = JSON.stringify({ session, tour, events });
+		// Browsers refuse `keepalive` for more than 64 kB.
+		const r = await fetch('log', { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: body.length < 60000 });
+		if (!r.ok) throw new Error(`the log answered ${r.status}`);
+	};
+
+	const makeHost = (name, session) => ({
+		...(kept || query.has('record') ? {
+			record: events => { log.push(['record', events]); return kept ? send(session, name, events) : undefined; },
+			feedback: feedback => { log.push(['feedback', feedback]); return kept ? send(session, name, [{ type: 'said', at: new Date().toISOString(), ...feedback }]) : wait(50); },
 		} : {}),
 		openFile: t => { log.push(['openFile', t]); },
 		openLink: url => { log.push(['openLink', url]); if (!query.has('test')) window.open(url, '_blank', 'noopener'); },
@@ -64,14 +74,30 @@
 		},
 	});
 
-	function open(name, tour, more) {
+	async function open(name, tour, more) {
 		mounted?.unmount();
+		mounted = undefined;
 		picker.hidden = true;
 		element.hidden = false;
 		let memory;
 		try { memory = JSON.parse(localStorage.getItem(`review:${name}`) ?? 'null') ?? undefined; } catch { }
+		const session = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+		if (kept) {
+			const stored = await fetch(`log/marks?tour=${encodeURIComponent(name)}`).then(r => r.json()).catch(() => undefined);
+			if (!memory && stored) {
+				memory = stored;
+			} else if (memory && stored) {
+				// Marks from before there was a log. A browser with another history adds to it.
+				const by = m => memory.by?.[m] ?? 'hand';
+				const has = new Set([...stored.viewed, ...stored.cleared]);
+				for (const which of ['hand', 'reading']) {
+					const marks = memory.viewed.filter(m => !has.has(m) && by(m) === which);
+					if (marks.length > 0) void send(session, name, [{ type: 'mark', from: 'browser', on: true, by: which, marks }]).catch(() => { });
+				}
+			}
+		}
 		const started = performance.now();
-		mounted = window.mounted = ChangeTourReview.mount(element, makeHost(name), { tour, memory, tourFile: `.changetours/${name}`, appearance: query.get('appearance') ?? undefined, ...more });
+		mounted = window.mounted = ChangeTourReview.mount(element, makeHost(name, session), { tour, memory, tourFile: `.changetours/${name}`, appearance: query.get('appearance') ?? undefined, ...more });
 		document.body.offsetHeight;
 		window.openedIn = performance.now() - started;
 		document.title = name;

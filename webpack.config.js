@@ -177,7 +177,7 @@ async function getReviewScreenConfig(mode, env) {
 	config.plugins?.push({
 		apply(compiler) {
 			compiler.hooks.thisCompilation.tap('ReviewScreenTestPage', compilation => {
-				for (const name of ['index.html', 'testPage.js']) {
+				for (const name of ['index.html', 'testPage.js', 'serve.mjs']) {
 					const file = path.join(testPage, name);
 					compilation.fileDependencies.add(file);
 					compilation.emitAsset(name, new webpack.sources.RawSource(fs.readFileSync(file)));

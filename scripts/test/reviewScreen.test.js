@@ -10,10 +10,12 @@
 //
 // Needs Playwright's Chromium (`npx playwright-core install chromium`), or
 // CHROMIUM=<path to a Chromium>. REVIEW_SCREEN is the folder with the built
-// page (default dist/review-screen), PORT a free port.
+// page (default dist/review-screen), PORT a free port; the next one is used, too.
 
 const assert = require('node:assert');
 const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
 const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { make } = require('../review-screen/makeSyntheticTour');
@@ -701,6 +703,64 @@ test('one key says that something wasted attention or was missing', concurrently
 	await page.locator('.ctr-strip').getByText('Take back').click();
 	const last = (await said()).slice(-2);
 	assert.ok(last[0].about === 'example' && last[0].program.includes('type List(a)') && !last[0].withdrawn && last[1].withdrawn && last[0].id === last[1].id);
+});
+
+test('the server beside the page keeps the log and gives the marks back', { skip }, async t => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-log-'));
+	const logging = await serve(port + 1, built, dir);
+	t.after(() => logging.close());
+	const home = `http://127.0.0.1:${logging.address().port}`;
+	const visit = async () => {
+		const context = await browser.newContext();
+		t.after(() => context.close());
+		const page = await context.newPage();
+		await page.goto(`${home}/?test`);
+		await page.evaluate(([text, reading]) => window.openTour('small.changetour.md', text, { reading }), [SMALL, QUICK]);
+		return page;
+	};
+	const first = await visit();
+	assert.match(await first.locator('#kept').innerText(), /keeps a record/);
+	await keys(first, 'J');
+	await first.waitForTimeout(1300);
+	await first.locator('.ctr-change input').first().click();
+	await keys(first, 'x', 'x');
+	await first.keyboard.type('too long');
+	// Closed without a word: the last batch arrives all the same.
+	await first.close({ runBeforeUnload: false });
+	const files = () => fs.readdirSync(dir).map(f => fs.readFileSync(path.join(dir, f), 'utf8').trim().split('\n').map(l => JSON.parse(l)));
+	for (let i = 0; i < 40 && !files()[0]?.some(e => e.type === 'mark' && !e.on); i++) {
+		await new Promise(r => setTimeout(r, 50));
+	}
+	const [lines] = files();
+	assert.deepStrictEqual([lines[0].type, lines[0].tour], ['session', 'small.changetour.md']);
+	assert.ok(lines.some(e => e.type === 'open') && lines.some(e => e.type === 'view'));
+	assert.ok(lines.some(e => e.type === 'said' && e.kind === 'wasted'));
+	// Another browser, with no marks of its own.
+	const second = await visit();
+	await second.locator('.ctr-change').first().waitFor();
+	assert.deepStrictEqual(await checked(second), ['b.ml']);
+	await second.waitForTimeout(1300);
+	assert.ok(!(await checked(second)).includes('a.ml'), 'cleared by hand, and still clear');
+
+	const post = (body, headers = {}, at = '/log') => fetch(home + at, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body), headers: { 'content-type': 'application/json', origin: home, ...headers } }).then(r => r.status);
+	const good = { session: 'abcdefgh-1', tour: 't', events: [{ type: 'x' }] };
+	assert.strictEqual(await post(good), 204);
+	assert.strictEqual(await post(good, { origin: 'http://evil.example' }), 403);
+	assert.strictEqual(await post(good, { 'content-type': 'text/plain' }), 415);
+	assert.strictEqual(await post(good, {}, '/index.html'), 404);
+	assert.strictEqual(await post('{'), 400);
+	assert.strictEqual(await post({ ...good, session: '../../../../x' }), 400);
+	assert.strictEqual(await post({ ...good, events: ['x'] }), 400);
+	assert.strictEqual(await post({ ...good, events: [{ type: 'x'.repeat(600 * 1024) }] }), 413);
+	// A name of another site that points here.
+	const status = await new Promise((resolve, reject) => http.get({ port: logging.address().port, host: '127.0.0.1', path: '/log/marks?tour=t', headers: { host: 'evil.example' } }, r => { r.resume(); resolve(r.statusCode); }).on('error', reject));
+	assert.strictEqual(status, 403);
+	for (const at of ['/../package.json', '/%2e%2e/%2e%2e/package.json', '/examples/..%2f..%2fpackage.json']) {
+		assert.strictEqual(await new Promise(r => http.get({ port: logging.address().port, host: '127.0.0.1', path: at }, x => { x.resume(); r(x.statusCode); })), 404, at);
+	}
+	// What was refused is not in it.
+	assert.deepStrictEqual(files().filter(l => l[0].session === good.session), [[{ type: 'session', session: good.session, tour: 't' }, { type: 'x' }]]);
+	assert.ok(files().every(l => l[0].session === good.session || l[0].tour === 'small.changetour.md'));
 });
 
 test('600 hunks open in under a second and scroll without stutter', { skip }, async t => {
