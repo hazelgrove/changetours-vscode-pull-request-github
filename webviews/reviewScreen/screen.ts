@@ -17,7 +17,7 @@ import {
 } from './model';
 import { noteElement } from './notes';
 import { plotData, type PlotFigure, plotFigure } from './plot';
-import { partsOf, READING, Reading, showRanges, type Thing } from './reading';
+import { partsOf, type Range, READING, Reading, showRanges, type Thing } from './reading';
 import { Recorder } from './record';
 import { searchDialog } from './search';
 import { type Target, Watcher } from './watch';
@@ -547,7 +547,7 @@ export class Screen implements MountedReview {
 		const link = where && this.link(`https://github.com/${doc.prOwner}/${doc.prRepo}/pull/${doc.prNumber}`, where);
 		const found = h('span', {});
 		this.marks.push(() => {
-			const n = (this.data.notes ?? []).filter(isOpen).length;
+			const n = new Set((this.data.notes ?? []).filter(isOpen).map(x => x.id)).size;
 			found.replaceChildren(...n === 0 ? [] : [' \u00b7 ', h('button', { type: 'button', class: 'ctr-link', title: 'To the first one (f)', on: { click: () => this.moveNote(1) } }, plural(n, 'finding'))]);
 		});
 		out.push(h('section', { class: 'ctr-row ctr-opening' },
@@ -804,7 +804,7 @@ export class Screen implements MountedReview {
 	private noteCount(here: (p: PlacedNote) => boolean): HTMLElement {
 		const el = h('span', { class: 'ctr-notes' });
 		this.marks.push(() => {
-			const n = this.placed().filter(p => isOpen(p.note) && here(p)).length;
+			const n = new Set(this.placed().filter(p => isOpen(p.note) && here(p)).map(p => p.note.id)).size;
 			el.replaceChildren(...n === 0 ? [] : [icon('note'), String(n)]);
 			el.title = n === 0 ? '' : plural(n, 'finding');
 		});
@@ -816,16 +816,23 @@ export class Screen implements MountedReview {
 		const { outside } = this.notes;
 		this.outside.replaceChildren(...outside.length === 0 ? [] : [
 			h('h2', {}, 'Findings outside this tour'),
-			...outside.map(note => {
-				const lines = note.startLine === note.endLine ? `line ${note.endLine}` : `lines ${note.startLine}\u2013${note.endLine}`;
-				const at = this.notes.files.find(p => p.note === note);
-				const file = this.review.files.find(f => f.file === note.file);
-				const name = h('code', {}, note.file);
-				return noteElement(note, this.links, h('span', {}, at || file ? h('button', {
-					type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => at ? this.showInFiles(at.change, at.row) : this.showFile(file!)) }
-				}, name) : name, `, ${lines}`));
+			...[...new Set(outside.map(n => n.id))].map(id => {
+				// Once, with all its places.
+				const places = outside.filter(n => n.id === id);
+				return noteElement(places[0], this.links, h('span', {}, ...places.flatMap((n, i) => [i > 0 && '; ', ...this.placeOf(n)])));
 			}),
 		]);
+	}
+
+	/** Where a finding outside the tour is: its file, which leads there, and its lines if they are known. */
+	private placeOf(note: ReviewNote): Node[] {
+		const lines = note.endLine < 1 ? '' : note.startLine === note.endLine ? `, line ${note.endLine}` : `, lines ${note.startLine}\u2013${note.endLine}`;
+		const at = this.notes.files.find(p => p.note === note);
+		const file = this.review.files.find(f => f.file === note.file);
+		const name = h('code', {}, note.file);
+		return [at || file ? h('button', {
+			type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => at ? this.showInFiles(at.change, at.row) : this.showFile(file!)) }
+		}, name) : name, document.createTextNode(lines)];
 	}
 
 	private setNotes(old: ReviewNote[]): void {
@@ -1640,15 +1647,18 @@ export class Screen implements MountedReview {
 		const out: Target[] = [];
 		for (const [c, view] of this.views) {
 			const parts = once(() => partsOf(rowsFor(c.hunk), rules));
+			const partsIn = (ranges: Range[]) => {
+				const { partAt } = parts();
+				return [...new Set(ranges.flatMap(([a, b]) => [...partAt.slice(a, b)]))].filter(i => i !== -1);
+			};
+			const thing = once((): Thing => ({ key: c.marks.join(), costs: parts().costs, shown: () => partsIn(view.shownRows()) }));
 			out.push({
 				el: view.element, name: this.nameOf(c), kind: 'hunk',
 				look: (top, bottom) => view.rowsBetween(top, bottom),
-				thing: once(() => ({ key: c.marks.join(), costs: parts().costs })),
-				parts: ranges => {
-					const { partAt } = parts();
-					return [...new Set(ranges.flatMap(([a, b]) => [...partAt.slice(a, b)]))].filter(i => i !== -1);
-				},
-				isOpen: () => open(c.marks),
+				thing,
+				parts: partsIn,
+				// What was folded when the box ticked is counted when the reader opens it.
+				isOpen: () => open(c.marks) || !c.marks.some(m => this.cleared.has(m)) && !!this.reading && this.reading.count(c.marks.join()) > 0 && !this.reading.isWhole(thing()),
 			});
 		}
 		if (this.view === 'files') {
@@ -2336,7 +2346,9 @@ export class Screen implements MountedReview {
 			memory.cleared = [...this.cleared];
 		}
 		const { changes, files, passages } = this.review;
-		const done = new Set([...[...changes, ...files.flatMap(f => f.changes)].filter(c => isViewed(c, this.viewed)).map(c => c.marks.join()), ...passages.filter(p => this.viewed.has(p.mark)).map(p => p.mark)]);
+		// Of one that ticked with lines in a fold, how much was seen is still wanted.
+		const isWhole = (c: Change) => (this.reading?.count(c.marks.join()) ?? 0) >= c.added + c.removed;
+		const done = new Set([...[...changes, ...files.flatMap(f => f.changes)].filter(c => isViewed(c, this.viewed) && isWhole(c)).map(c => c.marks.join()), ...passages.filter(p => this.viewed.has(p.mark)).map(p => p.mark)]);
 		const read = this.reading?.save(key => !done.has(key));
 		if (read && Object.keys(read).length > 0) {
 			memory.read = read;

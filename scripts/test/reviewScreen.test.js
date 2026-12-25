@@ -389,6 +389,20 @@ test('findings stand at their lines, are counted, and have a key and actions', c
 	assert.ok(await page.locator('.ctr-file .ctr-note').count() >= 1);
 });
 
+test('a finding about several places is told once', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN));
+	const at = (id, file, line) => ({ id, kind: 'nit', headline: `About ${id}`, file, side: 'new', startLine: line, endLine: line });
+	await page.evaluate(notes => window.mounted.update({ notes }), [
+		at('both', 'docs/types.md', 0), at('both', 'docs/other.md', 7),
+		at('inside', 'src/language/statics/Typ.re', 24), at('inside', 'docs/types.md', 0),
+	]);
+	const outside = page.locator('.ctr-outside .ctr-note');
+	assert.strictEqual(await outside.count(), 1);
+	assert.match(await outside.textContent(), /docs\/types\.md; docs\/other\.md, line 7/);
+	assert.strictEqual(await page.locator('.ctr-row:not(.ctr-ending) .ctr-note').count(), 1);
+	assert.match(await page.locator('.ctr-meta').textContent(), /2 findings/);
+});
+
 test('without a way to render examples the program is shown', concurrently, async t => {
 	const page = await open(t, DESIGN, example(DESIGN), {
 		setup: p => p.evaluate(() => {
@@ -530,7 +544,7 @@ test('what stood in view long enough is checked off, and nothing moves', concurr
 	assert.strictEqual(await progress(page), '2 of 4 changes viewed');
 	// The long one was in view to its half; the rest is read further down.
 	const read = page.locator('.ctr-change', { hasText: 'long.ml' }).locator('.ctr-read');
-	const n = Number(/^(\d+) of 55 lines$/.exec(await read.textContent())?.[1]);
+	const n = Number(/^(\d+) of 55 lines seen$/.exec(await read.textContent())?.[1]);
 	assert.ok(n > 5 && n < 55, await read.textContent());
 	await page.mouse.move(1000, 500);
 	for (let i = 0; i < 2; i++) {
@@ -558,13 +572,17 @@ test('what flew past is not checked off', concurrently, async t => {
 	assert.strictEqual(await progress(page), '0 of 120 changes viewed');
 });
 
-test('a hunk with folded lines stays open and says how much was seen', concurrently, async t => {
+test('a hunk with folded lines is checked off for what it shows, and says how much was seen', concurrently, async t => {
 	const page = await open(t, 'folded', ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('big.ml', 96, 'new:40-55')].join('\n'), { more: { reading: QUICK } });
 	await keys(page, 'J');
 	await page.waitForTimeout(1600);
-	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines');
-	assert.deepStrictEqual(await checked(page), []);
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines seen');
+	assert.deepStrictEqual(await checked(page), ['big.ml']);
 	assert.deepStrictEqual(Object.values((await remembered(page)).read), ['37-58']);
+	// The next visit says it, too.
+	const kept = await remembered(page);
+	await page.evaluate(memory => window.mounted.update({ memory }), kept);
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines seen');
 	await keys(page, 'e');
 	for (let i = 0; i < 3; i++) {
 		await page.waitForTimeout(1300);
@@ -572,6 +590,8 @@ test('a hunk with folded lines stays open and says how much was seen', concurren
 		await page.mouse.wheel(0, 600);
 	}
 	await page.waitForTimeout(1300);
+	// The rest is counted once it is open.
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '');
 	assert.deepStrictEqual(await checked(page), ['big.ml']);
 });
 
@@ -880,6 +900,8 @@ test('a comment being written goes along with its lines when the tour is updated
 		assert.strictEqual((await writing(page)).numbers, '103-103');
 		await update(page, changes);
 		await stillHalf(page, what);
+		// The code around it is drawn a moment later.
+		await settle(page);
 		assert.strictEqual((await writing(page)).above, 'let other = 4', what);
 		await keys(page, 'Control+Enter');
 		await page.locator('.ctr-writer').waitFor({ state: 'detached' });

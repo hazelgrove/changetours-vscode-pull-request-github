@@ -43,6 +43,8 @@ export interface Thing {
 	key: string;
 	/** What each part of it (a changed line, a block of text) takes to read. */
 	costs: number[];
+	/** The parts that can be seen now: without those in folds. Absent: all of them. */
+	shown?: () => number[];
 }
 
 /** The changed lines are the parts of a hunk; what is around them need not be read. */
@@ -112,8 +114,20 @@ export class Reading {
 		return this.progress.get(key)?.reduce((n, v) => n + (v === 1 ? 1 : 0), 0) ?? 0;
 	}
 
-	isRead(thing: Thing): boolean {
+	/** Whether every part of it was read. */
+	isWhole(thing: Thing): boolean {
 		return this.count(thing.key) === thing.costs.length;
+	}
+
+	/**
+	 * Whether all of it that can be seen was read. What is folded does not
+	 * count: a reader who leaves it folded is done with the rest, and how many
+	 * lines they saw stands beside the box.
+	 */
+	isRead(thing: Thing): boolean {
+		const progress = this.progress.get(thing.key);
+		const shown = thing.shown?.() ?? [];
+		return this.isWhole(thing) || !!progress && shown.length > 0 && shown.every(i => progress[i] === 1);
 	}
 
 	/** What was read in part, to be kept: a long hunk need not be read in one sitting. */

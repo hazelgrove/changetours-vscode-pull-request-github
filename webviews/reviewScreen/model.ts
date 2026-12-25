@@ -787,6 +787,9 @@ export function placeNotes(review: Review, notes: ReviewNote[]): Placed {
 			out.files.push(inFiles);
 		}
 	}
+	// A finding about several places comes once for each. Beside code that the tour shows, it is not outside.
+	const inside = new Set(out.tour.map(p => p.note.id));
+	out.outside = out.outside.filter(n => !inside.has(n.id));
 	const sort = (list: PlacedNote[], changes: Change[]) => {
 		const at = new Map(changes.map((c, i) => [c, i]));
 		list.sort((a, b) => at.get(a.change)! - at.get(b.change)! || a.row - b.row);

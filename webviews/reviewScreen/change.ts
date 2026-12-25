@@ -265,7 +265,7 @@ export class ChangeView {
 		this.checkbox.checked = isViewed(this.change, this.ctx.viewed);
 		this.checkbox.indeterminate = done > 0 && !this.checkbox.checked;
 		const read = this.ctx.readOf(this.change);
-		const text = read && read.read > 0 && read.read < read.of ? `${read.read} of ${plural(read.of, 'line')}` : '';
+		const text = read && read.read > 0 && read.read < read.of ? `${read.read} of ${plural(read.of, 'line')} seen` : '';
 		if (this.read.textContent !== text) {
 			this.read.textContent = text;
 		}
@@ -293,6 +293,11 @@ export class ChangeView {
 			}
 		}
 		return toRanges(seen);
+	}
+
+	/** The rows that are not in a fold. */
+	shownRows(): Range[] {
+		return this.body.hidden ? [] : this.chunks.map(c => [c.from, c.to]);
 	}
 
 	private get opened(): Set<number> {
