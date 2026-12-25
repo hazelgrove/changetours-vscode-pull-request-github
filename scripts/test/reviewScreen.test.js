@@ -222,17 +222,19 @@ test('only the lines that matter are open; the rest opens in place', concurrentl
 	const block = marks => ['<details open>', '<summary><code>big.ml</code> · x</summary>', '', `<!-- changetour:hunk file=big.ml highlights=${marks} -->`, '', '```diff', '@@ -0,0 +1,300 @@', ...added, '```', '', '</details>', ''];
 	const tour = ['---', 'schemaVersion: 1', '---', '# T', '', '## One', '', 'First.', '', ...block('new:100-101'), '## Two', '', 'Second.', '', ...block('new:200-201')].join('\n');
 	const page = await open(t, 'folds', tour);
-	assert.strictEqual(await lines(page), 8);
-	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['96 more lines', '196 more lines']);
-	const y = await page.locator('.ctr-change.is-here .ctr-fold').first().evaluate(e => e.getBoundingClientRect().top);
-	await page.locator('.ctr-change.is-here .ctr-fold').first().click();
-	await settle(page);
-	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-l').first().evaluate(e => e.getBoundingClientRect().top), y);
-	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['196 more lines']);
+	assert.strictEqual(await lines(page), 2);
+	// The head has what is around a piece.
+	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), []);
+	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-all').textContent(), 'of 300');
 	await keys(page, 'e');
-	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-fold').count(), 0);
+	await settle(page);
+	assert.ok(await lines(page) > 20);
+	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-all').textContent(), 'only these');
+	await keys(page, 'e');
+	await settle(page);
+	assert.strictEqual(await lines(page), 2);
 	await keys(page, 'J');
-	assert.deepStrictEqual(await page.locator('.ctr-change.is-here .ctr-fold').allTextContents(), ['196 more lines', '96 more lines']);
+	assert.strictEqual(await page.locator('.ctr-change.is-here .ctr-all').textContent(), 'of 300');
 	// One hunk in two places: one entry in All changes, with the way back to both.
 	await keys(page, 'a');
 	assert.strictEqual(await page.locator('.ctr-file .ctr-change').count(), 1);
@@ -573,16 +575,16 @@ test('what flew past is not checked off', concurrently, async t => {
 });
 
 test('a hunk with folded lines is checked off for what it shows, and says how much was seen', concurrently, async t => {
-	const page = await open(t, 'folded', ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('big.ml', 96, 'new:40-55')].join('\n'), { more: { reading: QUICK } });
+	const page = await open(t, 'folded', ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('big.ml', 96)].join('\n'), { more: { reading: QUICK } });
 	await keys(page, 'J');
 	await page.waitForTimeout(1600);
-	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines seen');
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '24 of 96 lines seen');
 	assert.deepStrictEqual(await checked(page), ['big.ml']);
-	assert.deepStrictEqual(Object.values((await remembered(page)).read), ['37-58']);
+	assert.deepStrictEqual(Object.values((await remembered(page)).read), ['1-24']);
 	// The next visit says it, too.
 	const kept = await remembered(page);
 	await page.evaluate(memory => window.mounted.update({ memory }), kept);
-	assert.strictEqual(await page.locator('.ctr-read').textContent(), '22 of 96 lines seen');
+	assert.strictEqual(await page.locator('.ctr-read').textContent(), '24 of 96 lines seen');
 	await keys(page, 'e');
 	for (let i = 0; i < 3; i++) {
 		await page.waitForTimeout(1300);
@@ -607,6 +609,38 @@ test('of a long hunk the new lines are shown, not only the removed ones before t
 	const removed = await open(t, 'long and removed', tourOf('Words.', '', block('a.ml', diff(1, ...rows('-', 'gone', 100)))));
 	await settle(removed);
 	assert.match(await shown(removed), /gone0 .*gone10 /s);
+});
+
+test('parts of a long hunk are pieces of their own, under one name', concurrently, async t => {
+	const rows = Array.from({ length: 120 }, (_, i) => i === 3 ? '+type judgement = {' : i === 59 ? '+let rec kind_of = t => {' : i === 89 ? '+    let local = 1' : `+  line${i + 1}`);
+	const tour = tourOf('Words.', '', block('a.ml', diff(1, ...rows), ' highlights=new:4-10'), block('a.ml', diff(1, ...rows), ' highlights=new:60-70,new:90-90'));
+	const page = await open(t, 'pieces', tour, { more: { reading: QUICK } });
+	await settle(page);
+	const heads = () => page.locator('.ctr-change-name').allTextContents();
+	assert.deepStrictEqual(await heads(), ['a.mllines 4\u201310judgementof 120', 'a.mllines 60\u201370, 90kind_ofof 120']);
+	const lines = i => page.locator('.ctr-change').nth(i).locator('.ctr-l').count();
+	assert.deepStrictEqual([await lines(0), await lines(1)], [7, 12]);
+	// Between its two stretches a piece says what it leaves out; around it, only the head does.
+	assert.deepStrictEqual(await page.locator('.ctr-fold').allTextContents(), ['19 more lines']);
+	// A resolved thread elsewhere in the hunk stays there; an open one is shown once, at the first piece.
+	const at = (id, line, resolved) => ({ id, file: 'a.ml', side: 'new', startLine: line, endLine: line, resolved, comments: [{ id: `${id}c`, author: 'ada', createdAt: '2026-01-01T00:00:00Z', body: `Says ${id}` }] });
+	await page.evaluate(threads => window.mounted.update({ threads }), [at('old', 30, true), at('stray', 100, false), at('own', 65, false)]);
+	await settle(page);
+	const said = i => page.locator('.ctr-change').nth(i).locator('.ctr-thread').allTextContents().then(l => l.map(x => /Says (old|stray|own)/.exec(x)?.[1]));
+	assert.deepStrictEqual([await said(0), await said(1)], [['stray'], ['own']]);
+	await page.evaluate(() => window.mounted.update({ threads: [] }));
+	await settle(page);
+	// Each piece is read for itself.
+	await page.mouse.move(1000, 500);
+	await page.waitForTimeout(1600);
+	assert.strictEqual(await progress(page), '2 of 2 changes viewed');
+	assert.deepStrictEqual(await page.locator('.ctr-read').allTextContents(), ['', '']);
+	await page.locator('.ctr-all').first().click();
+	assert.ok(await page.locator('.ctr-change').first().locator('.ctr-chunk').count() > 1);
+	assert.strictEqual(await page.locator('.ctr-all').first().textContent(), 'only these');
+	await page.locator('.ctr-all').first().click();
+	await settle(page);
+	assert.deepStrictEqual([await lines(0), await page.locator('.ctr-all').first().textContent()], [7, 'of 120']);
 });
 
 test('what is folded away or replaced is not in view', concurrently, async t => {

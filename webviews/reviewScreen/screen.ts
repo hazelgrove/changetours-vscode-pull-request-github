@@ -12,8 +12,8 @@ import type { Appearance, Feedback, Layout, MarkedBy, MountedReview, ReadingEven
 import { helpDialog, KEYS } from './keys';
 import { inlineText, type LinkActions, renderBlocks, renderInline, renderTable } from './markdown';
 import {
-	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isSection, isTests, isViewed, leadOf, markSet, type Passage,
-	type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, rowsFor, savePlace, type Section,
+	allPassages, buildReview, type Change, counterpart, type FileEntry, findPlace, type Hit, isOpen, isPiece, isSection, isTests, isViewed, leadOf, linesToRead,
+	markSet, type Passage, type Place, type Placed, type PlacedNote, placeNotes, progressOf, type Review, rowOfNote, rowsFor, savePlace, type Section,
 } from './model';
 import { noteElement } from './notes';
 import { plotData, type PlotFigure, plotFigure } from './plot';
@@ -227,7 +227,11 @@ export class Screen implements MountedReview {
 				this.recorder?.add({ type: 'fold', what: this.nameOf(c), open });
 				this.watcher?.look();
 			},
-			readOf: c => this.reading && { read: this.reading.count(c.marks.join()), of: c.added + c.removed },
+			strayHere: (c, row) => {
+				const pieces = this.review.changes.filter(x => x.edit === c.edit);
+				return pieces[0] === c && !pieces.some(x => x.focus.has(row));
+			},
+			readOf: c => this.reading && { read: this.reading.count(c.marks.join()), of: linesToRead(c) },
 			feedbackButton: c => this.feedback && feedbackButton(() => this.root, kind => this.give(kind, { change: c })),
 		};
 		if (this.reading || this.recorder) {
@@ -1179,7 +1183,12 @@ export class Screen implements MountedReview {
 		if (list.length === 0) {
 			return;
 		}
-		const { passage, el } = list[this.atEye(list.map(x => x.el))];
+		let i = this.atEye(list.map(x => x.el));
+		// Between two sections the one above may be gone from the screen, but for its last line, while the next is still below the eye.
+		if (i + 1 < list.length && this.topOf(list[i].el) + list[i].el.offsetHeight < EYE / 2) {
+			i++;
+		}
+		const { passage, el } = list[i];
 		const views = passage.changes.map(c => this.views.get(c)!.element);
 		const change = passage.changes[el.hidden || views.length === 0 ? 0 : this.atEye(views)];
 		this.setPlace({ passage: passage.index, change });
@@ -1646,7 +1655,7 @@ export class Screen implements MountedReview {
 		const open = (marks: string[]) => marks.some(m => !this.viewed.has(m) && !this.cleared.has(m));
 		const out: Target[] = [];
 		for (const [c, view] of this.views) {
-			const parts = once(() => partsOf(rowsFor(c.hunk), rules));
+			const parts = once(() => partsOf(rowsFor(c.hunk), rules, isPiece(c) ? c.focus : undefined));
 			const partsIn = (ranges: Range[]) => {
 				const { partAt } = parts();
 				return [...new Set(ranges.flatMap(([a, b]) => [...partAt.slice(a, b)]))].filter(i => i !== -1);
@@ -2347,7 +2356,7 @@ export class Screen implements MountedReview {
 		}
 		const { changes, files, passages } = this.review;
 		// Of one that ticked with lines in a fold, how much was seen is still wanted.
-		const isWhole = (c: Change) => (this.reading?.count(c.marks.join()) ?? 0) >= c.added + c.removed;
+		const isWhole = (c: Change) => (this.reading?.count(c.marks.join()) ?? 0) >= linesToRead(c);
 		const done = new Set([...[...changes, ...files.flatMap(f => f.changes)].filter(c => isViewed(c, this.viewed) && isWhole(c)).map(c => c.marks.join()), ...passages.filter(p => this.viewed.has(p.mark)).map(p => p.mark)]);
 		const read = this.reading?.save(key => !done.has(key));
 		if (read && Object.keys(read).length > 0) {

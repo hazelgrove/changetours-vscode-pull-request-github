@@ -47,12 +47,12 @@ export interface Thing {
 	shown?: () => number[];
 }
 
-/** The changed lines are the parts of a hunk; what is around them need not be read. */
-export function partsOf(rows: Row[], rules: ReadingRules): { costs: number[]; partAt: Int32Array } {
+/** The changed lines are the parts of a hunk, or of a piece of it (`only`); what is around them need not be read. */
+export function partsOf(rows: Row[], rules: ReadingRules, only?: ReadonlySet<number>): { costs: number[]; partAt: Int32Array } {
 	const costs: number[] = [];
 	const partAt = new Int32Array(rows.length).fill(-1);
 	rows.forEach((r, i) => {
-		if (r.kind === 'add' || r.kind === 'del') {
+		if ((r.kind === 'add' || r.kind === 'del') && (!only || only.has(i))) {
 			partAt[i] = costs.length;
 			costs.push(r.kind === 'add' ? rules.line : rules.removed);
 		}

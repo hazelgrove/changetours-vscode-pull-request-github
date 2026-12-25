@@ -8,7 +8,7 @@ import { h, icon, plural, scopeOf } from './dom';
 import { languageOf, splitTokens, startState, type Token, tokenizeLine } from './highlight';
 import type { ReviewHost, ReviewNote, ReviewThread, Side } from './host';
 import { type LinkActions, parseInline, renderInline } from './markdown';
-import { type Change, isOpen, isViewed, type Row, rowsFor, segments, type SideLine, threadsFor } from './model';
+import { type Change, isOpen, isPiece, isViewed, type Row, rowsFor, segments, type SideLine, stretches, threadsFor } from './model';
 import { noteElement } from './notes';
 import { type Range, toRanges } from './reading';
 import type { OpenComment } from './writing';
@@ -98,6 +98,8 @@ export interface ChangeContext extends CommentContext {
 	folded(change: Change, open: boolean): void;
 	/** How much of a change was read, while it is not viewed. */
 	readOf(change: Change): { read: number; of: number } | undefined;
+	/** Whether this piece shows what is on a row that no piece of its hunk has. */
+	strayHere(change: Change, row: number): boolean;
 	/** The button that says what a change was worth. */
 	feedbackButton(change: Change): HTMLElement | undefined;
 }
@@ -202,6 +204,8 @@ export class ChangeView {
 	private readonly head: HTMLElement;
 	private readonly read = h('span', { class: 'ctr-dim ctr-read', title: 'Read so far. The rest was not in view, or not long enough.' });
 	private chunks: Chunk[] = [];
+	/** Of a piece: shows the whole hunk, and the piece alone again. */
+	private all: HTMLElement | undefined;
 	private around: { above: Row[]; below: Row[]; top: boolean; end: boolean } = { above: [], below: [], top: false, end: false };
 
 	constructor(readonly change: Change, private readonly ctx: ChangeContext, options: { name?: 'first' | 'again'; note?: Node; folded?: boolean }) {
@@ -215,12 +219,23 @@ export class ChangeView {
 		}
 		const moved = hunk.previousFile && hunk.previousFile !== hunk.file;
 		const summary = hunk.summary?.trim();
+		const piece = isPiece(change) ? stretches(change) : undefined;
+		if (piece) {
+			this.all = h('button', { type: 'button', class: 'ctr-link ctr-all', on: { mousedown: staysWriting, click: () => this.toggleFolds() } });
+		}
+		const where = (s: { from: number; to: number }) => s.from === s.to ? `${s.from}` : `${s.from}\u2013${s.to}`;
+		const names = [...new Set(piece?.flatMap(s => s.defines ?? []))];
 		this.head = h('header', { class: 'ctr-change-head' },
 			h('label', { class: 'ctr-check' }, this.checkbox),
 			h('div', { class: 'ctr-change-name' },
-				options.name && h('span', { class: 'ctr-path', title: hunk.file }, h('span', { class: 'ctr-name' }, ctx.nameOf(hunk.file))),
-				h('span', { class: 'ctr-dim ctr-line' }, this.rows.every(r => r.kind === 'add') && line === 1 ? 'new file' : line > 0 ? `line ${line}` : 'removed'),
-				h('span', { class: 'ctr-count' }, change.added > 0 && h('span', { class: 'ctr-plus' }, `+${change.added}`), change.removed > 0 && h('span', { class: 'ctr-minus' }, `\u2212${change.removed}`)),
+				// Another piece of the same file is no second file: its name stands back.
+				options.name && h('span', { class: `ctr-path${piece && options.name === 'again' ? ' is-again' : ''}`, title: hunk.file }, h('span', { class: 'ctr-name' }, ctx.nameOf(hunk.file))),
+				piece
+					? h('span', { class: 'ctr-line is-piece' }, `${piece.length === 1 && piece[0].from === piece[0].to ? 'line' : 'lines'} ${piece.map(where).join(', ')}`)
+					: h('span', { class: 'ctr-dim ctr-line' }, this.rows.every(r => r.kind === 'add') && line === 1 ? 'new file' : line > 0 ? `line ${line}` : 'removed'),
+				names.length > 0 && h('code', { class: 'ctr-defines' }, names.slice(0, 3).join(', ') + (names.length > 3 ? ', \u2026' : '')),
+				this.all,
+				!piece && h('span', { class: 'ctr-count' }, change.added > 0 && h('span', { class: 'ctr-plus' }, `+${change.added}`), change.removed > 0 && h('span', { class: 'ctr-minus' }, `\u2212${change.removed}`)),
 				this.read,
 				options.name === 'first' && moved && h('span', { class: 'ctr-dim ctr-from' }, `was ${hunk.previousFile}`),
 				change.stale && h('span', { class: 'ctr-stale', title: 'The pull request has another version of this hunk now, or none.' }, 'Changed since the tour was written'),
@@ -234,6 +249,7 @@ export class ChangeView {
 		);
 		this.element = h('article', { class: 'ctr-change', tabindex: -1, 'aria-label': `${hunk.file}, line ${line}` }, this.head, this.body);
 		this.element.dataset.id = change.id;
+		this.element.classList.toggle('is-next-piece', !!piece && options.name === 'again');
 		// Where every line is new, a colour on every line says nothing.
 		this.body.classList.toggle('is-only', change.added === 0 || change.removed === 0 && this.rows.every(r => r.kind !== 'same'));
 		this.body.hidden = !!options.folded && !this.opened.has(BODY) && !ctx.busy(change);
@@ -310,7 +326,9 @@ export class ChangeView {
 	}
 
 	private keep(threads: Map<number, ReviewThread[]>): number[] {
-		const out = [...threads.keys(), ...this.ctx.notesOn(this.change).filter(n => n.home && isOpen(n.note)).map(n => n.row)];
+		// A piece has the threads on its own lines. An open one that no piece has is shown at the first.
+		const wanted = [...threads].filter(([row, list]) => !this.all || this.change.focus.has(row) || list.some(t => !t.resolved) && this.ctx.strayHere(this.change, row));
+		const out = [...wanted.map(([row]) => row), ...this.ctx.notesOn(this.change).filter(n => n.home && isOpen(n.note)).map(n => n.row)];
 		for (const { line } of this.ctx.writing(this.change)) {
 			if (line) {
 				out.push(this.rowOf(line.side, line.line));
@@ -373,7 +391,16 @@ export class ChangeView {
 			out.push(el);
 		};
 		chunk(this.around.above, 0, this.around.above.length, false);
+		if (this.all) {
+			const open = !parts.some(p => p.fold);
+			this.all.textContent = open ? 'only these' : `of ${rows.length}`;
+			this.all.title = open ? 'Show only these lines (e)' : 'Show all lines (e)';
+		}
 		for (const part of parts) {
+			// What is before and after a piece is one click away in its head.
+			if (part.fold && this.all && (part.from === 0 || part.to === rows.length)) {
+				continue;
+			}
 			if (part.fold) {
 				const n = part.to - part.from;
 				breakRun(h('button', { type: 'button', class: 'ctr-fold', 'data-from': part.from, on: { mousedown: staysWriting, click: () => this.open(part.from) } }, plural(n, part.from === 0 && part.to === rows.length ? 'line' : 'more line')));
@@ -457,7 +484,7 @@ export class ChangeView {
 	reveal(row: number): number {
 		this.showBody();
 		if (!this.chunks.some(c => row >= c.from && row < c.to)) {
-			const fold = [...this.body.querySelectorAll<HTMLElement>('.ctr-fold')].map(f => Number(f.dataset.from)).filter(f => f <= row).pop();
+			const fold = segments(this.rows, this.change.focus, this.keep(threadsFor(this.change, this.ctx.threads())), this.opened).filter(s => s.fold && s.from <= row).map(s => s.from).pop();
 			if (fold !== undefined) {
 				this.open(fold);
 			}

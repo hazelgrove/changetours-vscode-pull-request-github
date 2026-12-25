@@ -200,6 +200,11 @@
 .ctr-name { flex: none; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ctr-count { display: inline-flex; gap: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .ctr-line, .ctr-read { white-space: nowrap; }
+.ctr-line.is-piece { white-space: normal; min-width: 0; }
+.ctr-path.is-again .ctr-name { font-weight: 400; color: var(--ctr-dim); }
+.ctr .ctr-defines { font-size: 12px; background: none; padding: 0; min-width: 0; overflow-wrap: anywhere; }
+.ctr-all { font-size: 12px; white-space: nowrap; }
+.ctr-change.is-next-piece { margin-top: -10px; }
 .ctr-read { font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
 .ctr-read:empty { display: none; }
 .ctr-from { font-size: 12px; overflow-wrap: anywhere; }

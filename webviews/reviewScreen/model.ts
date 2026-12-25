@@ -313,8 +313,9 @@ const PLAIN_HEAD = 24;
 export function segments(rows: Row[], focus: ReadonlySet<number>, keep: Iterable<number>, opened: ReadonlySet<number>): Segment[] {
 	const show = new Uint8Array(rows.length);
 	if (focus.size > 0) {
+		const around = isPieceOf(rows, focus) ? 0 : AROUND;
 		for (const i of focus) {
-			show.fill(1, Math.max(0, i - AROUND), i + AROUND + 1);
+			show.fill(1, Math.max(0, i - around), i + around + 1);
 		}
 	} else if (rows.length <= PLAIN_LIMIT) {
 		show.fill(1);
@@ -334,7 +335,8 @@ export function segments(rows: Row[], focus: ReadonlySet<number>, keep: Iterable
 			j++;
 		}
 		// A fold is known by its first row, which does not depend on what else is open.
-		const fold = !show[i] && j - i >= SMALLEST_FOLD && !opened.has(i);
+		const edge = i === 0 || j === rows.length;
+		const fold = !show[i] && (j - i >= SMALLEST_FOLD || edge && isPieceOf(rows, focus)) && !opened.has(i);
 		const last = out[out.length - 1];
 		if (last && !last.fold && !fold) {
 			last.to = j;
@@ -342,6 +344,49 @@ export function segments(rows: Row[], focus: ReadonlySet<number>, keep: Iterable
 			out.push({ fold, from: i, to: j });
 		}
 		i = j;
+	}
+	return out;
+}
+
+/**
+ * Of a long hunk, such as a new file, the tour may point at a part. That part
+ * is shown as a piece of its own, without what is around it.
+ */
+function isPieceOf(rows: Row[], focus: ReadonlySet<number>): boolean {
+	return focus.size > 0 && rows.length > PLAIN_LIMIT;
+}
+
+export function isPiece(c: Change): boolean {
+	return isPieceOf(rowsFor(c.hunk), c.focus);
+}
+
+/** How many changed lines there are to read: of a piece, those in it. */
+export function linesToRead(c: Change): number {
+	return isPiece(c) ? rowsFor(c.hunk).filter((r, i) => c.focus.has(i) && (r.kind === 'add' || r.kind === 'del')).length : c.added + c.removed;
+}
+
+const DEFINES = /^\s*(?:export |pub |async |static )*(?:let|and|type|module|val|external|exception|def|fn|func|function|class|interface|struct|enum|trait|const)\b(?: rec\b| type\b| nonrec\b)*\s+([A-Za-z_][\w'$]*)/;
+
+/** A definition of a file or a module, not a name within a function. */
+const MOST_INDENT = 2;
+const indentOf = (text: string) => text.search(/\S|$/);
+
+/** The stretches of a piece: its lines, and the first thing each defines. */
+export function stretches(c: Change): { from: number; to: number; defines?: string }[] {
+	const rows = rowsFor(c.hunk);
+	const out: { from: number; to: number; defines?: string }[] = [];
+	let last = -2;
+	for (const i of [...c.focus].sort((a, b) => a - b)) {
+		const line = rows[i].new ?? rows[i].old ?? 0;
+		if (i !== last + 1) {
+			out.push({ from: line, to: line });
+		}
+		const now = out[out.length - 1];
+		now.to = Math.max(now.to, line);
+		if (indentOf(rows[i].text) <= MOST_INDENT) {
+			now.defines ??= DEFINES.exec(rows[i].text)?.[1];
+		}
+		last = i;
 	}
 	return out;
 }
