@@ -302,7 +302,7 @@ const AROUND = 3;
 const SMALLEST_FOLD = 4;
 /** A hunk nothing is said about in particular: up to so many rows are simply shown, */
 const PLAIN_LIMIT = 60;
-/** of a longer one, its beginning. */
+/** of a longer one, its beginning, or the first new lines. */
 const PLAIN_HEAD = 24;
 
 /**
@@ -319,7 +319,10 @@ export function segments(rows: Row[], focus: ReadonlySet<number>, keep: Iterable
 	} else if (rows.length <= PLAIN_LIMIT) {
 		show.fill(1);
 	} else {
-		show.fill(1, 0, PLAIN_HEAD);
+		// What is new matters more than what went: where the beginning has only removed lines, show the first new ones.
+		const added = rows.findIndex(r => r.kind === 'add');
+		const from = added < PLAIN_HEAD ? 0 : added - AROUND;
+		show.fill(1, from, from + PLAIN_HEAD);
 	}
 	for (const i of keep) {
 		show.fill(1, Math.max(0, i - 1), i + 2);

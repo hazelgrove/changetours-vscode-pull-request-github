@@ -595,6 +595,20 @@ test('a hunk with folded lines is checked off for what it shows, and says how mu
 	assert.deepStrictEqual(await checked(page), ['big.ml']);
 });
 
+test('of a long hunk the new lines are shown, not only the removed ones before them', concurrently, async t => {
+	const rows = (sign, name, n) => Array.from({ length: n }, (_, i) => `${sign}let ${name}${i} = ${i}`);
+	const shown = page => page.locator('.ctr-l').allTextContents().then(l => l.join('\n'));
+	const page = await open(t, 'long and new', tourOf('Words.', '', block('a.ml', diff(1, ...rows('-', 'gone', 60), ...rows('+', 'fresh', 40)))));
+	await settle(page);
+	const text = await shown(page);
+	assert.match(text, /fresh0 .*fresh10 /s);
+	assert.doesNotMatch(text, /gone0 /);
+	assert.match(await page.locator('.ctr-fold').first().textContent(), /more lines|lines/);
+	const removed = await open(t, 'long and removed', tourOf('Words.', '', block('a.ml', diff(1, ...rows('-', 'gone', 100)))));
+	await settle(removed);
+	assert.match(await shown(removed), /gone0 .*gone10 /s);
+});
+
 test('what is folded away or replaced is not in view', concurrently, async t => {
 	const page = await open(t, 'gone', SMALL, { query: '&record', more: { reading: { ...QUICK, floor: 60000, ceiling: 60000 } } });
 	await page.waitForTimeout(700);
