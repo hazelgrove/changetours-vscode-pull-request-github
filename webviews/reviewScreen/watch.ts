@@ -58,6 +58,7 @@ export class Watcher {
 	/** When we last looked, and where the page was then. */
 	private last = performance.now();
 	private top = 0;
+	private moving = false;
 	private input = performance.now();
 	private attended = false;
 	private timer?: ReturnType<typeof setTimeout>;
@@ -74,7 +75,7 @@ export class Watcher {
 			this.soon();
 		}, { root: scroller });
 		INPUT.forEach(type => document.addEventListener(type, this.onInput, { passive: true, capture: true }));
-		scroller.addEventListener('scroll', this.soon, { passive: true });
+		scroller.addEventListener('scroll', this.onScroll, { passive: true });
 		window.addEventListener('focus', this.onFocus);
 		window.addEventListener('blur', this.onBlur);
 		document.addEventListener('visibilitychange', this.onVisible);
@@ -107,7 +108,7 @@ export class Watcher {
 		clearInterval(this.beat);
 		this.observer.disconnect();
 		INPUT.forEach(type => document.removeEventListener(type, this.onInput, true));
-		this.scroller.removeEventListener('scroll', this.soon);
+		this.scroller.removeEventListener('scroll', this.onScroll);
 		window.removeEventListener('focus', this.onFocus);
 		window.removeEventListener('blur', this.onBlur);
 		document.removeEventListener('visibilitychange', this.onVisible);
@@ -142,6 +143,21 @@ export class Watcher {
 		this.beat = document.visibilityState === 'visible' ? setInterval(this.look, BEAT) : undefined;
 	};
 
+	/** Until this moment the page stood, and that time counts, whatever comes now. */
+	private readonly onScroll = () => {
+		if (!this.moving) {
+			this.moving = true;
+			const now = performance.now();
+			const read = this.spend(now);
+			this.last = now;
+			this.top = this.scroller.scrollTop;
+			if (read.size) {
+				this.hooks.read(read);
+			}
+		}
+		this.soon();
+	};
+
 	private readonly soon = () => {
 		this.timer ??= setTimeout(this.look, Math.max(0, MOVING - (performance.now() - this.last)));
 	};
@@ -151,11 +167,10 @@ export class Watcher {
 		clearTimeout(this.timer);
 		this.timer = undefined;
 		const now = performance.now();
-		// More than this went by only if the computer slept or was very busy.
-		const ms = Math.min(now - this.last, 2 * BEAT);
 		const { scrollTop } = this.scroller;
 		const speed = Math.abs(scrollTop - this.top) / Math.max(1, now - this.last) * 1000;
-		const read = this.reading && this.attended && speed <= this.rules.fast ? this.count(ms) : new Set<Thing>();
+		const read = speed <= this.rules.fast ? this.spend(now) : new Set<Thing>();
+		this.moving = scrollTop !== this.top;
 		this.last = now;
 		this.top = scrollTop;
 		this.attended = document.visibilityState === 'visible' && now - this.input <= this.rules.idle && !this.hooks.covered();
@@ -187,8 +202,11 @@ export class Watcher {
 		});
 	}
 
-	private count(ms: number): Set<Thing> {
-		const screen = this.unread();
+	/** The time since the last look goes to what was in view then. */
+	private spend(now: number): Set<Thing> {
+		const screen = this.reading && this.attended ? this.unread() : [];
+		// More than this went by only if the computer slept or was very busy.
+		const ms = Math.min(now - this.last, 2 * BEAT);
 		return screen.length > 0 ? this.reading!.spend(ms, screen) : new Set();
 	}
 

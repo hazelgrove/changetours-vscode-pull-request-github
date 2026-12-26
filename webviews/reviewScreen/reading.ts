@@ -23,7 +23,7 @@ export { type Range, readRanges, showRanges, toRanges } from '../../src/common/t
  * which a reader had stayed for three seconds or more were left open.
  */
 export const READING: ReadingRules = {
-	// A new line: some thirty of them take the ceiling.
+	// A new line: twenty-five of them take the ceiling.
 	line: 120,
 	// A removed line is mostly compared with what replaced it.
 	removed: 50,
@@ -34,7 +34,7 @@ export const READING: ReadingRules = {
 	// Even one changed line must be found and compared.
 	floor: 1000,
 	// A screen that stood this long was looked at, however full it is.
-	ceiling: 4000,
+	ceiling: 3000,
 	// Who stays on a third of a hunk and goes on to its end chose what to skip.
 	enough: 1 / 3,
 	// Many times what the fullest screen needs, and some thought. After that, nobody may be there.

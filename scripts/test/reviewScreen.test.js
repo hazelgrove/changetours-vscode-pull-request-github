@@ -582,6 +582,19 @@ test('who stays on a part of a hunk and goes on to its end is done with it', con
 	assert.strictEqual(await read.textContent(), '', 'nothing of it is folded');
 });
 
+test('small steps lose no time', concurrently, async t => {
+	// Three stays of 400 ms, shorter than the beat, where 900 are needed.
+	const tour = ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('a.ml', 9), '## Two', '', 'Last.', '', ...hunk('z.ml', 80)].join('\n');
+	const page = await open(t, 'small steps', tour, { more: { reading: { ...QUICK, floor: 900 } } });
+	await keys(page, 'J');
+	await page.mouse.move(1000, 500);
+	for (let i = 0; i < 4; i++) {
+		await page.mouse.wheel(0, 12);
+		await page.waitForTimeout(400);
+	}
+	assert.ok((await checked(page)).includes('a.ml'));
+});
+
 test('who scrolls with the wheel reads here, though another window has the focus', concurrently, async t => {
 	const page = await open(t, 'elsewhere', SMALL, { more: { reading: QUICK } });
 	await keys(page, 'J');
