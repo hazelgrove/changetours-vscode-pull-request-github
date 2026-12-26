@@ -51,6 +51,8 @@ export class Watcher {
 	private readonly near = new Set<Target>();
 	private readonly observer: IntersectionObserver;
 	private view: InView[] = [];
+	/** Seen, and the end of it not yet. */
+	private readonly begun = new Set<Target>();
 	private viewKey = '';
 	private since = 0;
 	/** When we last looked, and where the page was then. */
@@ -73,8 +75,8 @@ export class Watcher {
 		}, { root: scroller });
 		INPUT.forEach(type => document.addEventListener(type, this.onInput, { passive: true, capture: true }));
 		scroller.addEventListener('scroll', this.soon, { passive: true });
-		window.addEventListener('focus', this.look);
-		window.addEventListener('blur', this.look);
+		window.addEventListener('focus', this.onFocus);
+		window.addEventListener('blur', this.onBlur);
 		document.addEventListener('visibilitychange', this.onVisible);
 		this.onVisible();
 	}
@@ -84,6 +86,7 @@ export class Watcher {
 		// The time until now counts for what was in view; nothing is, until the observer says so.
 		this.near.clear();
 		this.look();
+		this.begun.clear();
 		this.observer.disconnect();
 		this.targets.clear();
 		for (const t of targets) {
@@ -105,8 +108,8 @@ export class Watcher {
 		this.observer.disconnect();
 		INPUT.forEach(type => document.removeEventListener(type, this.onInput, true));
 		this.scroller.removeEventListener('scroll', this.soon);
-		window.removeEventListener('focus', this.look);
-		window.removeEventListener('blur', this.look);
+		window.removeEventListener('focus', this.onFocus);
+		window.removeEventListener('blur', this.onBlur);
 		document.removeEventListener('visibilitychange', this.onVisible);
 	}
 
@@ -114,6 +117,21 @@ export class Watcher {
 		const before = this.input;
 		this.input = performance.now();
 		if (this.input - before > this.rules.idle) {
+			this.look();
+		}
+	};
+
+	private readonly onFocus = () => {
+		this.input = performance.now();
+		this.look();
+	};
+
+	/** In another window now. Who scrolls this one with the wheel all the same reads here: that takes no focus. */
+	private readonly onBlur = () => {
+		this.look();
+		// An example in a frame that takes the focus is still this page.
+		if (!document.hasFocus()) {
+			this.input = -Infinity;
 			this.look();
 		}
 	};
@@ -137,18 +155,40 @@ export class Watcher {
 		const ms = Math.min(now - this.last, 2 * BEAT);
 		const { scrollTop } = this.scroller;
 		const speed = Math.abs(scrollTop - this.top) / Math.max(1, now - this.last) * 1000;
-		const read = this.reading && this.attended && speed <= this.rules.fast ? this.count(ms) : undefined;
+		const read = this.reading && this.attended && speed <= this.rules.fast ? this.count(ms) : new Set<Thing>();
 		this.last = now;
 		this.top = scrollTop;
-		this.attended = document.visibilityState === 'visible' && document.hasFocus() && now - this.input <= this.rules.idle && !this.hooks.covered();
+		this.attended = document.visibilityState === 'visible' && now - this.input <= this.rules.idle && !this.hooks.covered();
 		this.report(now, this.attended ? this.inView() : []);
-		if (read?.size) {
+		this.ends().forEach(thing => read.add(thing));
+		if (read.size) {
 			this.hooks.read(read);
 		}
 	};
 
+	/** What is in view and has a mark that reading can still set. */
+	private unread(): { thing: Thing; parts: number[] }[] {
+		return this.view.filter(({ target }) => target.thing && target.isOpen!()).map(({ target, ranges }) => ({ thing: target.thing!(), parts: target.parts!(ranges) }));
+	}
+
+	/** What was begun and has its end on the screen now or above it: scrolled past, however fast, or left by a click. */
+	private ends(): Thing[] {
+		if (!this.reading) {
+			return [];
+		}
+		this.view.forEach(({ target }) => target.thing && target.isOpen!() && this.begun.add(target));
+		const bottom = Math.min(window.innerHeight, this.scroller.getBoundingClientRect().bottom);
+		const out = [...this.begun].filter(t => t.el.isConnected && t.el.getBoundingClientRect().bottom <= bottom + 1);
+		return out.map(target => {
+			this.begun.delete(target);
+			const thing = target.thing!();
+			this.reading!.end(thing);
+			return thing;
+		});
+	}
+
 	private count(ms: number): Set<Thing> {
-		const screen = this.view.filter(({ target }) => target.thing && target.isOpen!()).map(({ target, ranges }) => ({ thing: target.thing!(), parts: target.parts!(ranges) }));
+		const screen = this.unread();
 		return screen.length > 0 ? this.reading!.spend(ms, screen) : new Set();
 	}
 

@@ -562,6 +562,38 @@ test('what stood in view long enough is checked off, and nothing moves', concurr
 	assert.strictEqual(await page.locator('.ctr-head input').nth(2).isChecked(), true);
 });
 
+test('who stays on a part of a hunk and goes on to its end is done with it', concurrently, async t => {
+	const tour = ['---', 'schemaVersion: 1', '---', '# T', '', 'To begin with.', '', '## One', '', 'First.', '', ...hunk('skimmed.ml', 58), '## Two', '', 'Second.', '', ...hunk('flown.ml', 58), '## Three', '', 'Last.', '', ...hunk('z.ml', 40)].join('\n');
+	const page = await open(t, 'skimming', tour, { height: 650, more: { reading: { ...QUICK, floor: 600 } } });
+	await keys(page, 'J');
+	await page.waitForTimeout(1600);
+	assert.deepStrictEqual(await checked(page), [], 'the end was not on the screen');
+	const read = page.locator('.ctr-change', { hasText: 'skimmed.ml' }).locator('.ctr-read');
+	const n = Number(/^(\d+) of 58 lines seen$/.exec(await read.textContent())?.[1]);
+	assert.ok(n >= 20 && n < 40, await read.textContent());
+	// Fast over the rest, and over the whole next one.
+	await page.mouse.move(1000, 400);
+	for (let i = 0; i < 12; i++) {
+		await page.mouse.wheel(0, 250);
+		await page.waitForTimeout(60);
+	}
+	await settle(page);
+	assert.deepStrictEqual((await checked(page)).filter(f => f !== 'z.ml'), ['skimmed.ml']);
+	assert.strictEqual(await read.textContent(), '', 'nothing of it is folded');
+});
+
+test('who scrolls with the wheel reads here, though another window has the focus', concurrently, async t => {
+	const page = await open(t, 'elsewhere', SMALL, { more: { reading: QUICK } });
+	await keys(page, 'J');
+	await page.evaluate(() => { document.hasFocus = () => false; window.dispatchEvent(new Event('blur')); });
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), []);
+	await page.mouse.move(1000, 500);
+	await page.mouse.wheel(0, 2);
+	await page.waitForTimeout(1300);
+	assert.deepStrictEqual(await checked(page), ['a.ml', 'b.ml']);
+});
+
 test('what flew past is not checked off', concurrently, async t => {
 	const page = await open(t, 'flying', make({ hunks: 120 }), { more: { reading: { ...QUICK, floor: 700 } } });
 	await page.mouse.move(1000, 500);

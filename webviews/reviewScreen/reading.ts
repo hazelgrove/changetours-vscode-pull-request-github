@@ -17,22 +17,27 @@ export { type Range, readRanges, showRanges, toRanges } from '../../src/common/t
  * was understood. People read prose at about 240 words a minute, and a line of
  * code takes one to two seconds when read closely. Asking for that would leave
  * most boxes open for a practised reader. So each number is a quick look: four
- * to six times as fast as close reading, and far slower than scrolling by.
+ * to ten times as fast as close reading, and far slower than scrolling by.
+ * They were set by the first recorded readings of 14 tours (December 2026):
+ * with twice these times, and with every line asked for, 44 of 192 hunks on
+ * which a reader had stayed for three seconds or more were left open.
  */
 export const READING: ReadingRules = {
-	// A new line: forty of them, a full screen, take the ceiling.
-	line: 250,
+	// A new line: some thirty of them take the ceiling.
+	line: 120,
 	// A removed line is mostly compared with what replaced it.
-	removed: 100,
-	// 750 words a minute: skimming.
-	word: 80,
+	removed: 50,
+	// 1200 words a minute: skimming.
+	word: 50,
 	// A plot or an example: one look at it.
-	aside: 2500,
+	aside: 1500,
 	// Even one changed line must be found and compared.
-	floor: 1500,
+	floor: 1000,
 	// A screen that stood this long was looked at, however full it is.
-	ceiling: 8000,
-	// Twice what the fullest screen needs, and some thought. After that, nobody may be there.
+	ceiling: 4000,
+	// Who stays on a third of a hunk and goes on to its end chose what to skip.
+	enough: 1 / 3,
+	// Many times what the fullest screen needs, and some thought. After that, nobody may be there.
 	idle: 30000,
 	// Pixels a second, thirty lines: at this speed code cannot be read.
 	fast: 600,
@@ -74,6 +79,8 @@ export function partsOf(rows: Row[], rules: ReadingRules, only?: ReadonlySet<num
 export class Reading {
 	/** Per part: 0 when never seen, 1 when read. */
 	private readonly progress = new Map<string, Float32Array>();
+	/** What the reader came to the end of, at whatever speed. */
+	private readonly ended = new Set<string>();
 
 	constructor(private readonly rules: ReadingRules) { }
 
@@ -109,6 +116,11 @@ export class Reading {
 		return more;
 	}
 
+	/** The end of it is on the screen, or above it already. */
+	end(thing: Thing): void {
+		this.ended.add(thing.key);
+	}
+
 	/** How many parts were read. */
 	count(key: string): number {
 		return this.progress.get(key)?.reduce((n, v) => n + (v === 1 ? 1 : 0), 0) ?? 0;
@@ -120,14 +132,19 @@ export class Reading {
 	}
 
 	/**
-	 * Whether all of it that can be seen was read. What is folded does not
-	 * count: a reader who leaves it folded is done with the rest, and how many
+	 * Whether the reader is done with it: they came to the end of what can be
+	 * seen, and read enough of that. What is folded does not count: how many
 	 * lines they saw stands beside the box.
 	 */
 	isRead(thing: Thing): boolean {
 		const progress = this.progress.get(thing.key);
-		const shown = thing.shown?.() ?? [];
-		return this.isWhole(thing) || !!progress && shown.length > 0 && shown.every(i => progress[i] === 1);
+		if (!progress) {
+			return false;
+		}
+		const shown = thing.shown?.() ?? thing.costs.map((_, i) => i);
+		const read = shown.filter(i => progress[i] === 1).length;
+		return this.isWhole(thing) || shown.length > 0 && read >= shown.length * this.rules.enough
+			&& (read === shown.length || this.ended.has(thing.key));
 	}
 
 	/** What was read in part, to be kept: a long hunk need not be read in one sitting. */

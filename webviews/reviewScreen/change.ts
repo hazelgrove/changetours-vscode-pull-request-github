@@ -281,10 +281,18 @@ export class ChangeView {
 		this.checkbox.checked = isViewed(this.change, this.ctx.viewed);
 		this.checkbox.indeterminate = done > 0 && !this.checkbox.checked;
 		const read = this.ctx.readOf(this.change);
-		const text = read && read.read > 0 && read.read < read.of ? `${read.read} of ${plural(read.of, 'line')} seen` : '';
+		// Of a hunk that is viewed only what is still folded matters.
+		const text = read && read.read > 0 && read.read < read.of && !(this.checkbox.checked && this.showsAll()) ? `${read.read} of ${plural(read.of, 'line')} seen` : '';
 		if (this.read.textContent !== text) {
 			this.read.textContent = text;
 		}
+	}
+
+	/** Whether no line that is to be read is folded. */
+	private showsAll(): boolean {
+		const shown = this.shownRows();
+		const only = isPiece(this.change) ? this.change.focus : undefined;
+		return rowsFor(this.change.hunk).every((r, i) => r.kind !== 'add' && r.kind !== 'del' || !!only && !only.has(i) || shown.some(([a, b]) => i >= a && i < b));
 	}
 
 	/** Which rows are on the screen between two heights, below the header that covers them. */

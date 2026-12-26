@@ -92,6 +92,8 @@ export interface ReadingRules {
 	floor: number;
 	/** and never longer than this. */
 	ceiling: number;
+	/** So much of what is shown has to be read, from 0 to 1, by who comes to its end. */
+	enough: number;
 	/** After so long without a key, pointer or scroll nobody is reading. */
 	idle: number;
 	/** Faster than so many pixels a second is flying past. */
