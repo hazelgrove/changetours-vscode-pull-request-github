@@ -1638,7 +1638,7 @@ test('changed files count and show only the present patch after a push', concurr
 	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '+1');
 	await row.locator('.ctr-file-item-toggle').click();
 	assert.strictEqual(await row.locator('.ctr-change').count(), 1);
-	assert.match(await row.innerText(), /current/);
+	await row.getByText('current').first().waitFor();
 	await update(page, { pullRequest: { files: [{ file }] } });
 	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '');
 	assert.match(await row.innerText(), /No patch available/);
@@ -1663,8 +1663,8 @@ test('changedSince flags described files and counts only their unshown hunks as 
 	await notice.getByText('Show').click();
 	const children = rows.first().locator('.ctr-file-item-body .ctr-file-item');
 	assert.strictEqual(await children.count(), 2);
-	assert.doesNotMatch(await children.first().innerText(), /changed since/);
-	assert.match(await children.last().innerText(), /changed since/);
+	assert.doesNotMatch(await children.first().innerText(), /changed after this tour/);
+	assert.match(await children.last().innerText(), /changed after this tour/);
 	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
 	const end = page.locator('.ctr-ending');
 	assert.match(await end.innerText(), /2 changes the tour says nothing about/);

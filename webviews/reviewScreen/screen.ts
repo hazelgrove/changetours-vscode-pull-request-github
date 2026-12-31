@@ -715,7 +715,7 @@ export class Screen implements MountedReview {
 			const removed = files.reduce((n, f) => n + f.removed, 0);
 			const button = h('button', { type: 'button', class: 'ctr-file-item-toggle', title: paths.join(', '), 'aria-expanded': 'false' },
 				name, group && h('span', { class: 'ctr-dim' }, plural(files.length, 'file')),
-				files.some(f => f.changedSince) && h('span', { class: group ? 'ctr-dim ctr-since is-group' : 'ctr-dim ctr-since' }, 'changed since'),
+				files.some(f => f.changedSince) && h('span', { class: group ? 'ctr-dim ctr-since is-group' : 'ctr-dim ctr-since' }, 'changed after this tour'),
 				h('span', { class: 'ctr-file-item-count' },
 					added > 0 && h('span', { class: 'ctr-plus' }, `+${added}`),
 					removed > 0 && h('span', { class: 'ctr-minus' }, `−${removed}`)));
