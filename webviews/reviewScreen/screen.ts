@@ -897,6 +897,10 @@ export class Screen implements MountedReview {
 	// ------------------------------------------------------------ all changes
 
 	private drawFiles(): void {
+		for (const file of this.review.files) {
+			file.load?.();
+		}
+		this.notes = placeNotes(this.review, this.data.notes ?? []);
 		const { files } = this.review;
 		const out = files.map(f => {
 			const marks = f.changes.flatMap(c => c.marks);

@@ -224,7 +224,8 @@ export interface ReviewData {
 	/**
 	 * The pull request as it is now. Optional. With it, All changes is
 	 * complete, and the screen says which hunks changed since the tour was
-	 * written and which are not in it.
+	 * written and which are not in it. A heading ending in `<!-- changetour:files -->`
+	 * enables file descriptions from lists in that section and its subsections.
 	 */
 	pullRequest?: { headSha?: string; files: PullRequestFile[] };
 	threads?: ReviewThread[];

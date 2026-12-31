@@ -63,7 +63,15 @@ export interface Change {
 
 export interface Aside { block: Block & (CodeBlock | TableBlock); id: string }
 
+export interface FileDescription {
+	paths: string[];
+	group: boolean;
+	files: FileEntry[];
+	body: Block[];
+}
+
 export interface Passage {
+	description?: FileDescription;
 	index: number;
 	id: string;
 	section?: Section;
@@ -78,6 +86,7 @@ export interface Passage {
 }
 
 export interface Section {
+	fileSection: boolean;
 	index: number;
 	id: string;
 	title: Inline[];
@@ -100,6 +109,11 @@ export function isSection(x: Section | Passage): x is Section {
 export interface SideLine { side: Side; line: number }
 
 export interface FileEntry {
+	/** A described patch is split only on demand. */
+	load?: () => void;
+	patch?: string;
+	described?: Passage;
+	current?: Change[];
 	file: string;
 	previousFile?: string;
 	changes: Change[];
@@ -410,7 +424,21 @@ export function buildReview(data: ReviewData): Review {
 		error = e instanceof Error ? e.message : String(e);
 	}
 	const review: Review = { doc, error, sections: [], passages: [], order: [], changes: [], files: [], leftOut: [], missing: [], stale: [], names: new Map() };
-	const now = indexPullRequest(data.pullRequest?.files);
+	const names = new Set<string>();
+	const collect = (nodes: TourNode[]) => {
+		for (const n of nodes) {
+			if (n.type === 'hunk') {
+				names.add(n.hunk.file);
+				if (n.hunk.previousFile) {
+					names.add(n.hunk.previousFile);
+				}
+			} else if (n.type !== 'text') {
+				collect(n.children);
+			}
+		}
+	};
+	collect(doc.children);
+	const now = indexPullRequest(data.pullRequest?.files.filter(f => names.has(f.file) || f.previousFile && names.has(f.previousFile)));
 	const ids = new Map<string, number>();
 	const unique = (id: string) => {
 		const n = ids.get(id) ?? 0;
@@ -454,7 +482,22 @@ export function buildReview(data: ReviewData): Review {
 				const parts = splitText(parseBlocks(node.content), withCode);
 				passage = undefined;
 				for (const part of parts) {
-					passage = addPassage(section, part, node);
+					if (!section?.fileSection) {
+						passage = addPassage(section, part, node);
+						continue;
+					}
+					for (const block of part) {
+						if (block.t !== 'list') {
+							passage = addPassage(section, [block], node);
+							continue;
+						}
+						for (const item of block.items) {
+							const blocks = item.blocks;
+							const description = describe(blocks);
+							passage = addPassage(section, [{ ...block, items: [item], line: blocks[0]?.line ?? block.line, endLine: blocks[blocks.length - 1]?.endLine ?? block.endLine }], node);
+							passage.description = description;
+						}
+					}
 				}
 			} else {
 				passage = undefined;
@@ -463,9 +506,11 @@ export function buildReview(data: ReviewData): Review {
 		});
 	};
 	const addSection = (node: TourGroupNode, parent: Section | undefined): Section => {
-		const para = parseBlocks(node.title)[0];
-		const title = para?.t === 'para' ? para.kids : [{ t: 'text' as const, text: node.title }];
+		const heading = node.title.replace(/\s*<!--\s*changetour:files\s*-->$/, '');
+		const para = parseBlocks(heading)[0];
+		const title = para?.t === 'para' ? para.kids : [{ t: 'text' as const, text: heading }];
 		const section: Section = {
+			fileSection: !!data.pullRequest && (heading !== node.title || !!parent?.fileSection),
 			index: review.sections.length, id: unique(`s-${hash(node.title.trim())}`), title, titleText: inlineText(title),
 			depth: parent ? parent.depth + 1 : 0, parent, children: [], passages: [], folded: !!node.defaultCollapsed,
 		};
@@ -477,7 +522,7 @@ export function buildReview(data: ReviewData): Review {
 	walk(doc.children, undefined);
 
 	review.stale = review.changes.filter(c => c.stale);
-	buildFiles(review, data.pullRequest?.files);
+	buildFiles(review, data.pullRequest?.files, names);
 	review.names = shortNames([...review.files.map(f => f.file), ...review.changes.map(c => c.hunk.file)]);
 	return review;
 }
@@ -564,7 +609,31 @@ function makeChange(hunk: HunkReference, now: PullRequestIndex | undefined, head
 	};
 }
 
-function buildFiles(review: Review, files: PullRequestFile[] | undefined): void {
+function describe(blocks: Block[]): FileDescription | undefined {
+	const [first, ...rest] = blocks;
+	if (first?.t !== 'para' || first.kids[0]?.t !== 'code') {
+		return;
+	}
+	const paths = [first.kids[0].text];
+	let i = 1;
+	while (i < first.kids.length) {
+		const separator = first.kids[i];
+		const next = first.kids[i + 1];
+		if (separator.t !== 'text' || !/^\s*,\s*$/.test(separator.text) || next?.t !== 'code') {
+			break;
+		}
+		paths.push(next.text);
+		i += 2;
+	}
+	const kids = first.kids.slice(i);
+	const [lead] = kids;
+	if (lead?.t === 'text') {
+		kids[0] = { ...lead, text: lead.text.replace(/^\s*:?\s*/, '') };
+	}
+	return { paths, group: paths.length > 1 || paths.some(isGlob), files: [], body: [{ ...first, kids }, ...rest] };
+}
+
+function buildFiles(review: Review, files: PullRequestFile[] | undefined, names: Set<string>): void {
 	const exclusions = review.doc.exclusions ?? [];
 	const byEdit = new Map<string, Change[]>();
 	for (const c of review.changes) {
@@ -578,7 +647,32 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 		}
 		return e;
 	};
+	for (const f of files ?? []) {
+		entry(f.file, f.previousFile).patch = f.patch;
+	}
+	for (const p of review.passages) {
+		const d = p.description;
+		if (d) {
+			const matches = new Set<FileEntry>();
+			for (const path of d.paths) {
+				if (isGlob(path)) {
+					for (const e of entries.values()) {
+						if (matchesGlob(path, e.file)) {
+							matches.add(e);
+						}
+					}
+				} else if (entries.has(path)) {
+					matches.add(entries.get(path)!);
+				}
+			}
+			d.files = [...matches];
+			for (const e of matches) {
+				e.described ??= p;
+			}
+		}
+	}
 	const seen = new Set<string>();
+	let serial = 0;
 	const add = (hunk: HunkReference, places: Change[]): Change => {
 		const change = makeChange({ ...hunk, highlights: undefined }, undefined, undefined);
 		change.places = places;
@@ -587,7 +681,7 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 			change.marks = [...new Set(places.flatMap(p => p.marks))];
 		}
 		const e = entry(hunk.file, hunk.previousFile);
-		change.id = `f${entries.size}-${e.changes.length}`;
+		change.id = `f${serial++}`;
 		e.changes.push(change);
 		e.added += change.added;
 		e.removed += change.removed;
@@ -597,8 +691,10 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 	/** The hunks of the pull request that make an edit of the tour. */
 	const current = new Map<string, HunkReference[]>();
 	const covered = new Map<ExcludedHunkMarker, { count: number; files: Set<string> }>();
-	for (const f of files ?? []) {
-		entry(f.file, f.previousFile);
+	const load = (f: PullRequestFile, e: FileEntry) => {
+		e.load = undefined;
+		e.added = e.removed = 0;
+		e.current = [];
 		for (const patch of f.patch ? splitPatch(f.patch) : []) {
 			const hunk: HunkReference = { file: f.file, previousFile: f.previousFile, patch, ...newRange(patch) };
 			const print = editContentFingerprint(patch);
@@ -606,6 +702,7 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 			const places = byEdit.get(edit) ?? (f.previousFile ? byEdit.get(editKey({ ...hunk, file: f.previousFile })) : undefined) ?? [];
 			places.forEach(p => seen.add(p.edit));
 			const change = add(hunk, places);
+			e.current.push(change);
 			if (places.length > 0) {
 				current.set(places[0].edit, [...current.get(places[0].edit) ?? [], hunk]);
 			}
@@ -619,10 +716,26 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined): void 
 			if (places.length === 0) {
 				if (marker) {
 					change.leftOut = { reason: marker.reason };
-				} else {
+				} else if (!e.described) {
 					review.missing.push(change);
 				}
 			}
+		}
+	};
+	for (const f of files ?? []) {
+		const e = entries.get(f.file)!;
+		if (e.described && f.patch && !names.has(f.file) && !(f.previousFile && names.has(f.previousFile))) {
+			// Only count line prefixes. No rows, hunks or fingerprints until opened.
+			for (const m of f.patch.matchAll(/^[+-]/gm)) {
+				if (m[0] === '+') {
+					e.added++;
+				} else {
+					e.removed++;
+				}
+			}
+			e.load = () => load(f, e);
+		} else {
+			load(f, e);
 		}
 	}
 	for (const [edit, now] of current) {
@@ -992,6 +1105,9 @@ export function search(review: Review, query: string, limit = 60): Found {
 		}
 	}
 	for (const f of review.files) {
+		if (f.load && at(f.patch ?? '') !== -1) {
+			f.load();
+		}
 		for (const c of f.changes) {
 			if (at(c.hunk.patch ?? '') === -1) {
 				continue;
