@@ -1510,3 +1510,165 @@ test('600 hunks open in under a second and scroll without stutter', { skip }, as
 	assert.ok(slow.p95 < 34, JSON.stringify(slow));
 	assert.ok(await page.locator('.ctr-l').count() < 6000);
 });
+
+const filesHeading = '## The changed files <!-- changetour:files -->';
+
+test('changed files use ordinary passages and open only the requested diff', concurrently, async t => {
+	const files = [
+		{ file: 'src/row.ts', patch: diff(9, '-const old = 1;', '+const row = 2;') },
+		{ file: 'test/row.ts', patch: diff(4, '+check(row);') },
+		{ file: 'images/row.png' },
+		{ file: 'out/a.txt', patch: diff(1, '+a') },
+		{ file: 'out/b.txt', patch: diff(1, '+b') },
+	];
+	const tour = tourOf('## Rules', '', 'A row.', '', block(files[0].file, files[0].patch),
+		filesHeading, '', '### Checker', '', 'In order.', '',
+		'- `src/row.ts`: Check a **row**.', '  - Keep its labels.',
+		'- `test/row.ts`, `images/row.png`: Examples.', '', '### Generated', '', '- `out/**`: Saved output.');
+	const page = await open(t, 'descriptions', tour);
+	assert.strictEqual(await page.locator('.ctr-file-item').count(), 0);
+	assert.ok(await page.locator('.ctr-passage li code').count() >= 4);
+	await update(page, { pullRequest: { files } });
+	const rows = page.locator('.is-description');
+	assert.strictEqual(await rows.count(), 3);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	assert.strictEqual(await page.locator('.ctr-notice').count(), 0);
+	assert.strictEqual(await rows.first().locator('strong').textContent(), 'row');
+	assert.match(await rows.first().innerText(), /Keep its labels/);
+	assert.match(await rows.last().innerText(), /2 files/);
+	await rows.last().locator('button').first().click();
+	assert.strictEqual(await rows.last().locator('.ctr-file-item').count(), 3);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	await rows.first().locator('.ctr-file-item-toggle').click();
+	await rows.first().locator('.ctr-check input').check();
+	assert.strictEqual(await page.locator('.ctr-change input').first().isChecked(), true);
+	assert.strictEqual(await progress(page), '1 of 1 change viewed');
+	await rows.first().getByRole('button', { name: 'Show lines around' }).click();
+	await page.waitForFunction(() => window.hostLog.some(([kind]) => kind === 'loadLines'));
+	await rows.first().locator('.ctr-where button').click();
+	assert.strictEqual(await page.locator('.ctr-change.is-here').count(), 1);
+	const group = rows.nth(1);
+	await group.locator('.ctr-file-item-toggle').click();
+	await group.locator('.ctr-file-item-toggle').nth(2).click();
+	await group.getByText('Open file').click();
+	assert.strictEqual(await page.evaluate(() => window.hostLog.find(([k]) => k === 'openFile')[1].file), 'images/row.png');
+	await group.locator('.ctr-file-item-toggle').nth(1).click();
+	await clickLine(page, 'check(row)');
+	await page.keyboard.type('Why?');
+	await keys(page, 'Control+Enter');
+	await group.locator('.ctr-comment').waitFor();
+	assert.deepStrictEqual(await posted(page), [['test/row.ts', 'new', 4, 4, 'Why?']]);
+});
+
+test('changed files leave 92,000 lines unsplit on opening', concurrently, async t => {
+	const base = tourOf('## Overview', '', 'Review the rules.');
+	const page = await open(t, 'timing', base);
+	const result = await page.evaluate(([intro, heading]) => {
+		const files = Array.from({ length: 438 }, (_, i) => {
+			const count = i < 20 ? 211 : 210;
+			return { file: 'rules/' + i + '.ts', patch: '@@ -0,0 +1,' + count + ' @@\n' + '+const value = 42;\n'.repeat(count) };
+		});
+		const tour = intro + '\n\n' + heading + '\n' + files.map(({ file }, i) =>
+			(i % 20 ? '' : '\n### Part ' + (i / 20 + 1) + '\n\n') + '- `' + file + '`: Check the value.').join('\n');
+		const time = text => {
+			const start = performance.now();
+			window.openTour('speed', text, { pullRequest: { files }, reading: false });
+			document.querySelector('.ctr-page').getBoundingClientRect();
+			return performance.now() - start;
+		};
+		const without = time(intro);
+		const split = String.prototype.split;
+		let parsed = 0;
+		try {
+			String.prototype.split = function (...args) {
+				if (this.startsWith('@@ ')) {
+					parsed++;
+				}
+				return split.apply(this, args);
+			};
+			const withFiles = time(tour);
+			const before = parsed;
+			const drawn = document.querySelectorAll('.ctr-change').length;
+			document.querySelector('.ctr-file-item-toggle').click();
+			return { without, withFiles, before, drawn, parsed };
+		} finally {
+			String.prototype.split = split;
+		}
+	}, [base, filesHeading]);
+	t.diagnostic(JSON.stringify(result));
+	assert.strictEqual(result.before, 0);
+	assert.strictEqual(result.drawn, 0);
+	assert.ok(result.parsed > 0);
+	assert.ok(result.withFiles <= result.without + 150);
+});
+
+test('changed files can be searched, stepped through and folded on a phone', concurrently, async t => {
+	const file = 'src/one/two/three/four/five/six/seven/eight/Label.ts';
+	const tour = tourOf(filesHeading, '', '### Labels', '', '- `' + file + '`: Explain the label.', '- `test/**`: Verify diagnostics.');
+	const files = [{ file, patch: diff(10, '+const label = "example";') }, { file: 'test/a.ts', patch: diff(14, '+checkLabel();') }];
+	const page = await open(t, 'phone', tour, { width: 390, more: { pullRequest: { files } } });
+	const rows = page.locator('.is-description');
+	await keys(page, 'j');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Verify diagnostics/);
+	await keys(page, 'k');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Explain the label/);
+	assert.ok(await rows.first().evaluate(row => {
+		const name = row.querySelector('.ctr-name').getBoundingClientRect();
+		return name.right <= innerWidth && name.width > 30 && row.querySelector('p').getBoundingClientRect().top >= name.bottom;
+	}));
+	await page.locator('.ctr-head-toggle').last().click();
+	assert.strictEqual(await rows.first().isVisible(), false);
+	await keys(page, '/');
+	await page.getByRole('combobox').fill('diagnostics');
+	await keys(page, 'Enter');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Verify diagnostics/);
+	assert.strictEqual(await page.locator('.ctr-change').count(), 0);
+	await keys(page, '/');
+	await page.getByRole('combobox').fill('checkLabel');
+	await page.locator('.ctr-hit.is-code').click();
+	assert.match(await page.locator('.ctr-change.is-here').innerText(), /checkLabel/);
+});
+
+test('changed files count and show only the present patch after a push', concurrently, async t => {
+	const file = 'src/row.ts';
+	const tour = tourOf('## Rules', '', 'Compare.', '', block(file, diff(1, '+const old = 1;')),
+		filesHeading, '', '- `src/row.ts`: Compare rows.');
+	const page = await open(t, 'current', tour, { more: { pullRequest: { files: [{ file, patch: diff(1, '+const current = 2;') }] } } });
+	const row = page.locator('.is-description');
+	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '+1');
+	await row.locator('.ctr-file-item-toggle').click();
+	assert.strictEqual(await row.locator('.ctr-change').count(), 1);
+	assert.match(await row.innerText(), /current/);
+	await update(page, { pullRequest: { files: [{ file }] } });
+	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '');
+	assert.match(await row.innerText(), /No patch available/);
+});
+
+test('changedSince flags described files and counts only their unshown hunks as missing', concurrently, async t => {
+	const shown = diff(1, '+let row = 1;');
+	const files = [
+		{ file: 'src/row.ts', patch: shown + '\n' + diff(30, '+check(row);') },
+		{ file: 'test/a.ts', patch: diff(2, '+same();') },
+		{ file: 'test/b.ts', patch: diff(4, '+different();') },
+	];
+	const tour = tourOf('## Rows', '', 'Define rows.', '', block(files[0].file, shown), filesHeading, '',
+		'- `test/**`: Exercise the rules.', '- `src/row.ts`: Check rows.');
+	const page = await open(t, 'changed-since', tour, { more: { pullRequest: { files } } });
+	const notice = page.locator('.ctr-notice');
+	assert.strictEqual(await notice.count(), 0);
+	await update(page, { pullRequest: { files, changedSince: ['src/row.ts', 'test/b.ts'] } });
+	assert.strictEqual(await notice.innerText(), '2 described files changed since this tour was written. Show');
+	const rows = page.locator('.is-description');
+	assert.strictEqual(await rows.locator('.ctr-since:visible').count(), 2);
+	await notice.getByText('Show').click();
+	const children = rows.first().locator('.ctr-file-item-body .ctr-file-item');
+	assert.strictEqual(await children.count(), 2);
+	assert.doesNotMatch(await children.first().innerText(), /changed since/);
+	assert.match(await children.last().innerText(), /changed since/);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	const end = page.locator('.ctr-ending');
+	assert.match(await end.innerText(), /2 changes the tour says nothing about/);
+	await end.getByText('Show').click();
+	assert.strictEqual(await page.getByText('Not in the tour.', { exact: true }).count(), 2);
+	assert.match(await page.locator('.ctr-change.is-here').innerText(), /check\(row\)/);
+});

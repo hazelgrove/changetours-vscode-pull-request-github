@@ -333,6 +333,11 @@ export class Screen implements MountedReview {
 		Object.assign(this.data, changes);
 		if (rebuild) {
 			this.review = buildReview(this.data);
+			for (const f of this.review.files) {
+				if (this.view === 'files' || f.described && (this.expanded.has(f.described.id + '/' + f.file) || !f.described.description?.group && this.expanded.has(f.described.id))) {
+					f.load?.();
+				}
+			}
 			this.notes = placeNotes(this.review, this.data.notes ?? []);
 			this.note = undefined;
 			this.viewed = markSet(this.viewed, this.review);
@@ -586,8 +591,10 @@ export class Screen implements MountedReview {
 
 	/** What the pull request did since the tour was written. */
 	private notice(): HTMLElement | undefined {
-		const { stale, missing } = this.review;
-		if (stale.length === 0 && missing.length === 0) {
+		const { stale, changedSince } = this.review;
+		const described = new Set(changedSince.map(f => f.file));
+		const missing = this.review.missing.filter(c => !described.has(c.hunk.file));
+		if (!stale.length && !missing.length && !changedSince.length) {
 			return undefined;
 		}
 		return h('p', { class: 'ctr-notice' },
@@ -595,14 +602,32 @@ export class Screen implements MountedReview {
 			stale.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.goTo({ passage: stale[0].passage!.index, change: stale[0] }, { change: true })) } }, 'Go to the first'),
 			stale.length > 0 && missing.length > 0 && ' ',
 			missing.length > 0 && h('span', {}, `${plural(missing.length, 'change')} of the pull request ${missing.length === 1 ? 'is' : 'are'} not in the tour. `),
-			missing.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing() } }, 'Show'),
+			missing.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing(missing[0]) } }, 'Show'),
+			changedSince.length > 0 && (stale.length > 0 || missing.length > 0) && ' ',
+			changedSince.length > 0 && h('span', {}, `${plural(changedSince.length, 'described file')} changed since this tour was written. `),
+			changedSince.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.showDescription(changedSince[0])) } }, 'Show'),
 			this.host.refresh && ' ',
 			this.host.refresh && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.host.refresh!() } }, 'Check again'),
 		);
 	}
 
-	private goToMissing(): void {
-		this.jump(() => this.showInFiles(this.review.missing[0]));
+	private showDescription(file: FileEntry): void {
+		const p = file.described!;
+		this.unfoldAroundIn(p);
+		this.goTo({ passage: p.index });
+		if (p.description?.group) {
+			const row = this.elementOf(p);
+			if (!this.expanded.has(p.id)) {
+				row.querySelector<HTMLButtonElement>('.ctr-file-item-toggle')!.click();
+			}
+			const child = row.querySelectorAll<HTMLButtonElement>('.ctr-file-item-body .ctr-file-item-toggle')[p.description.files.indexOf(file)];
+			child.scrollIntoView({ block: 'nearest' });
+			this.focus(child);
+		}
+	}
+
+	private goToMissing(first = this.review.missing[0]): void {
+		this.jump(() => this.showInFiles(first));
 	}
 
 	/** Headings and first sentences: the tour in a page. */
@@ -645,7 +670,7 @@ export class Screen implements MountedReview {
 	private passageText(p: Passage, extra = ''): HTMLElement {
 		const el = h('div', { class: `ctr-passage ${extra}`, tabindex: -1 });
 		el.dataset.p = String(p.index);
-		el.append(renderBlocks(p.prose, this.links));
+		el.append(renderBlocks(p.description?.body ?? p.prose, this.links));
 		const { host, data } = this;
 		const tools: HTMLElement[] = [];
 		if (host.postComment && data.tourFile && p.source) {
@@ -673,8 +698,88 @@ export class Screen implements MountedReview {
 		talk.replaceChildren(...mine.map(t => threadElement(t, p.id, this.ctx)), this.writing.desk.slot(`text ${p.id}`, ''));
 	}
 
+	private readonly expanded = new Set<string>();
+
+	private descriptionRow(p: Passage, text: HTMLElement): HTMLElement {
+		const d = p.description!;
+		const render = (files: FileEntry[], group: boolean, key: string, description?: HTMLElement): HTMLElement => {
+			const paths = group ? d.paths : [files[0]?.file ?? d.paths[0]];
+			const body = h('div', { class: 'ctr-file-item-body', hidden: true });
+			const name = h('span', { class: 'ctr-file-item-name' }, ...paths.map((path, i) => {
+				const slash = path.lastIndexOf('/') + 1;
+				return h('span', { class: 'ctr-file-path' },
+					h('span', { class: 'ctr-dir' }, h('bdi', {}, path.slice(0, slash))),
+					h('span', { class: 'ctr-name' }, path.slice(slash) + (i < paths.length - 1 ? ', ' : '')));
+			}));
+			const added = files.reduce((n, f) => n + f.added, 0);
+			const removed = files.reduce((n, f) => n + f.removed, 0);
+			const button = h('button', { type: 'button', class: 'ctr-file-item-toggle', title: paths.join(', '), 'aria-expanded': 'false' },
+				name, group && h('span', { class: 'ctr-dim' }, plural(files.length, 'file')),
+				files.some(f => f.changedSince) && h('span', { class: group ? 'ctr-dim ctr-since is-group' : 'ctr-dim ctr-since' }, 'changed since'),
+				h('span', { class: 'ctr-file-item-count' },
+					added > 0 && h('span', { class: 'ctr-plus' }, `+${added}`),
+					removed > 0 && h('span', { class: 'ctr-minus' }, `−${removed}`)));
+			const summary = h('div', { class: 'ctr-file-item' }, button, description);
+			const toggle = () => {
+				if (!body.hasChildNodes()) {
+					if (!files.length) {
+						body.append('No matching changed files.');
+					} else if (group) {
+						for (const f of files) {
+							body.append(render([f], false, key + '/' + f.file));
+						}
+					} else {
+						this.drawPatch(files[0], body);
+					}
+				}
+				body.hidden = !body.hidden;
+				button.setAttribute('aria-expanded', String(!body.hidden));
+				if (body.hidden) {
+					this.expanded.delete(key);
+				} else {
+					this.expanded.add(key);
+				}
+			};
+			summary.addEventListener('click', e => {
+				if (!(e.target as Element).closest('a, .ctr-on-text, .ctr-talk') && !window.getSelection()?.toString()) {
+					toggle();
+					this.watcher?.watch(this.targets());
+					this.setPlace({ passage: p.index });
+				}
+			});
+			if (this.expanded.has(key)) {
+				toggle();
+			}
+			return h('div', {}, summary, body);
+		};
+		const row = h('section', { class: 'ctr-row is-description', tabindex: -1 }, render(d.files, d.group, p.id, text));
+		this.stops.push({ el: row, passage: p });
+		return row;
+	}
+
+	private drawPatch(file: FileEntry, body: HTMLElement): void {
+		file.load?.();
+		if (!file.current?.length) {
+			const off = this.data.unavailable?.files;
+			body.append(h('p', { class: 'ctr-dim' }, 'No patch available. ', this.host.openFile && h('button', {
+				type: 'button', class: 'ctr-link', disabled: !!off, title: off,
+				on: { click: () => this.host.openFile?.({ file: file.file, previousFile: file.previousFile, side: 'new', startLine: 1, endLine: 1 }) },
+			}, 'Open file')));
+			return;
+		}
+		for (const c of file.current) {
+			const view = new ChangeView(c, this.ctx, { note: c.places.length ? this.whereabouts(c) : undefined });
+			this.views.set(c, view);
+			this.marks.push(() => view.refreshMark());
+			body.append(view.element);
+		}
+	}
+
 	private passageRow(p: Passage): HTMLElement {
 		const text = this.passageText(p);
+		if (p.description) {
+			return this.descriptionRow(p, text);
+		}
 		if (p.prose.length === 0 && p.changes.length > 0) {
 			text.classList.add('is-silent');
 			text.prepend(h('p', { class: 'ctr-dim' }, 'No text for ' + (p.changes.length === 1 ? 'this change.' : `these ${p.changes.length} changes.`)));
@@ -897,6 +1002,10 @@ export class Screen implements MountedReview {
 	// ------------------------------------------------------------ all changes
 
 	private drawFiles(): void {
+		for (const file of this.review.files) {
+			file.load?.();
+		}
+		this.notes = placeNotes(this.review, this.data.notes ?? []);
 		const { files } = this.review;
 		const out = files.map(f => {
 			const marks = f.changes.flatMap(c => c.marks);
@@ -915,7 +1024,7 @@ export class Screen implements MountedReview {
 				toggle.setAttribute('aria-expanded', String(!on));
 			};
 			for (const c of f.changes) {
-				const view = new ChangeView(c, this.ctx, { note: this.whereabouts(c) });
+				const view = new ChangeView(c, this.ctx, { note: this.whereabouts(c, f.changedSince ? undefined : f.described) });
 				this.views.set(c, view);
 				this.marks.push(() => view.refreshMark());
 				body.append(view.element);
@@ -937,7 +1046,12 @@ export class Screen implements MountedReview {
 	}
 
 	/** From a hunk back to its places in the tour, or why it has none. */
-	private whereabouts(c: Change): Node | undefined {
+	private whereabouts(c: Change, description?: Passage): Node | undefined {
+		if (!c.places.length && description) {
+			return h('button', { type: 'button', class: 'ctr-link', on: {
+				click: () => this.jump(() => this.goTo({ passage: description.index })),
+			} }, description.section?.titleText ?? 'The changed files');
+		}
 		if (c.places.length === 0) {
 			return h('span', { class: 'ctr-where' }, c.leftOut ? `Left out of the tour${c.leftOut.reason ? `: ${c.leftOut.reason}` : '.'}` : 'Not in the tour.');
 		}
@@ -2057,7 +2171,7 @@ export class Screen implements MountedReview {
 			}
 			return;
 		}
-		if (change) {
+		if (change?.passage) {
 			this.expectedTop = this.scroller.scrollTop;
 			this.setPlace({ passage: change.passage!.index, change });
 			this.moved('click');
@@ -2104,8 +2218,8 @@ export class Screen implements MountedReview {
 			const b = view.lineOf(Math.max(from, to));
 			if (b) {
 				this.expectedTop = this.scroller.scrollTop;
-				if (this.view === 'tour') {
-					this.setPlace({ passage: change.passage!.index, change });
+				if (this.view === 'tour' && change.passage) {
+					this.setPlace({ passage: change.passage.index, change });
 				}
 				this.compose(change, b.side, a?.side === b.side ? a.line : b.line, b.line, true);
 			}
@@ -2298,8 +2412,28 @@ export class Screen implements MountedReview {
 			this.unfoldAroundIn(hit.passage!);
 			this.goTo({ passage: hit.passage!.index, change: hit.passage!.changes[0] });
 		} else if (hit.kind === 'file') {
-			this.showFile(hit.file!);
+			const p = hit.file!.described;
+			if (p && this.view === 'tour') {
+				this.unfoldAroundIn(p);
+				this.goTo({ passage: p.index });
+			} else {
+				this.showFile(hit.file!);
+			}
 		} else {
+			if (hit.patchRow !== undefined) {
+				const file = hit.file!;
+				file.load?.();
+				let row = hit.patchRow;
+				for (const c of file.changes) {
+					const size = rowsFor(c.hunk).length;
+					if (row < size) {
+						this.showInFiles(c, row);
+						return;
+					}
+					row -= size;
+				}
+				return;
+			}
 			// Rather the place where the tour points at this line than any other.
 			const { places } = hit.change!;
 			const place = places.find(p => p.focus.has(hit.row!)) ?? places[0];
