@@ -109,10 +109,11 @@ export function isSection(x: Section | Passage): x is Section {
 export interface SideLine { side: Side; line: number }
 
 export interface FileEntry {
-	/** A described patch is split only on demand. */
+	/** A deferred patch is split only on demand. */
 	load?: () => void;
 	patch?: string;
 	described?: Passage;
+	changedSince?: boolean;
 	current?: Change[];
 	file: string;
 	previousFile?: string;
@@ -144,6 +145,8 @@ export interface Review {
 	/** Hunks of the pull request that are neither in the tour nor left out. */
 	missing: Change[];
 	stale: Change[];
+	/** Described files with new edits, in reading order. */
+	changedSince: FileEntry[];
 	/** The shortest name that tells a file from the others: its own, or with folders. */
 	names: Map<string, string>;
 }
@@ -423,7 +426,7 @@ export function buildReview(data: ReviewData): Review {
 		doc = { title: 'This tour cannot be read', children: [], exclusions: [] };
 		error = e instanceof Error ? e.message : String(e);
 	}
-	const review: Review = { doc, error, sections: [], passages: [], order: [], changes: [], files: [], leftOut: [], missing: [], stale: [], names: new Map() };
+	const review: Review = { doc, error, sections: [], passages: [], order: [], changes: [], files: [], leftOut: [], missing: [], stale: [], changedSince: [], names: new Map() };
 	const names = new Set<string>();
 	const collect = (nodes: TourNode[]) => {
 		for (const n of nodes) {
@@ -522,7 +525,7 @@ export function buildReview(data: ReviewData): Review {
 	walk(doc.children, undefined);
 
 	review.stale = review.changes.filter(c => c.stale);
-	buildFiles(review, data.pullRequest?.files, names);
+	buildFiles(review, data.pullRequest, names);
 	review.names = shortNames([...review.files.map(f => f.file), ...review.changes.map(c => c.hunk.file)]);
 	return review;
 }
@@ -633,7 +636,9 @@ function describe(blocks: Block[]): FileDescription | undefined {
 	return { paths, group: paths.length > 1 || paths.some(isGlob), files: [], body: [{ ...first, kids }, ...rest] };
 }
 
-function buildFiles(review: Review, files: PullRequestFile[] | undefined, names: Set<string>): void {
+function buildFiles(review: Review, request: ReviewData['pullRequest'], names: Set<string>): void {
+	const files = request?.files;
+	const changedSince = new Set(request?.changedSince);
 	const exclusions = review.doc.exclusions ?? [];
 	const byEdit = new Map<string, Change[]>();
 	for (const c of review.changes) {
@@ -668,6 +673,10 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 			d.files = [...matches];
 			for (const e of matches) {
 				e.described ??= p;
+				if (!e.changedSince && changedSince.has(e.file)) {
+					e.changedSince = true;
+					review.changedSince.push(e);
+				}
 			}
 		}
 	}
@@ -716,9 +725,9 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 				c.files.add(f.file);
 			}
 			if (places.length === 0) {
-				if (marker) {
+				if (marker && !e.changedSince) {
 					change.leftOut = { reason: marker.reason };
-				} else if (!e.described) {
+				} else if (!e.described || e.changedSince) {
 					review.missing.push(change);
 				}
 			}
@@ -726,7 +735,7 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 	};
 	for (const f of files ?? []) {
 		const e = entries.get(f.file)!;
-		if (e.described && f.patch && !names.has(f.file) && !(f.previousFile && names.has(f.previousFile))) {
+		if (e.described && !e.changedSince && f.patch && !names.has(f.file) && !(f.previousFile && names.has(f.previousFile))) {
 			// Only count line prefixes. No rows, hunks or fingerprints until opened.
 			for (const m of f.patch.matchAll(/^[+-]/gm)) {
 				if (m[0] === '+') {

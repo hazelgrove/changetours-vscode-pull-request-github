@@ -591,8 +591,10 @@ export class Screen implements MountedReview {
 
 	/** What the pull request did since the tour was written. */
 	private notice(): HTMLElement | undefined {
-		const { stale, missing } = this.review;
-		if (stale.length === 0 && missing.length === 0) {
+		const { stale, changedSince } = this.review;
+		const described = new Set(changedSince.map(f => f.file));
+		const missing = this.review.missing.filter(c => !described.has(c.hunk.file));
+		if (!stale.length && !missing.length && !changedSince.length) {
 			return undefined;
 		}
 		return h('p', { class: 'ctr-notice' },
@@ -600,14 +602,32 @@ export class Screen implements MountedReview {
 			stale.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.goTo({ passage: stale[0].passage!.index, change: stale[0] }, { change: true })) } }, 'Go to the first'),
 			stale.length > 0 && missing.length > 0 && ' ',
 			missing.length > 0 && h('span', {}, `${plural(missing.length, 'change')} of the pull request ${missing.length === 1 ? 'is' : 'are'} not in the tour. `),
-			missing.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing() } }, 'Show'),
+			missing.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.goToMissing(missing[0]) } }, 'Show'),
+			changedSince.length > 0 && (stale.length > 0 || missing.length > 0) && ' ',
+			changedSince.length > 0 && h('span', {}, `${plural(changedSince.length, 'described file')} changed since this tour was written. `),
+			changedSince.length > 0 && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.jump(() => this.showDescription(changedSince[0])) } }, 'Show'),
 			this.host.refresh && ' ',
 			this.host.refresh && h('button', { type: 'button', class: 'ctr-link', on: { click: () => this.host.refresh!() } }, 'Check again'),
 		);
 	}
 
-	private goToMissing(): void {
-		this.jump(() => this.showInFiles(this.review.missing[0]));
+	private showDescription(file: FileEntry): void {
+		const p = file.described!;
+		this.unfoldAroundIn(p);
+		this.goTo({ passage: p.index });
+		if (p.description?.group) {
+			const row = this.elementOf(p);
+			if (!this.expanded.has(p.id)) {
+				row.querySelector<HTMLButtonElement>('.ctr-file-item-toggle')!.click();
+			}
+			const child = row.querySelectorAll<HTMLButtonElement>('.ctr-file-item-body .ctr-file-item-toggle')[p.description.files.indexOf(file)];
+			child.scrollIntoView({ block: 'nearest' });
+			this.focus(child);
+		}
+	}
+
+	private goToMissing(first = this.review.missing[0]): void {
+		this.jump(() => this.showInFiles(first));
 	}
 
 	/** Headings and first sentences: the tour in a page. */
@@ -695,6 +715,7 @@ export class Screen implements MountedReview {
 			const removed = files.reduce((n, f) => n + f.removed, 0);
 			const button = h('button', { type: 'button', class: 'ctr-file-item-toggle', title: paths.join(', '), 'aria-expanded': 'false' },
 				name, group && h('span', { class: 'ctr-dim' }, plural(files.length, 'file')),
+				files.some(f => f.changedSince) && h('span', { class: group ? 'ctr-dim ctr-since is-group' : 'ctr-dim ctr-since' }, 'changed since'),
 				h('span', { class: 'ctr-file-item-count' },
 					added > 0 && h('span', { class: 'ctr-plus' }, `+${added}`),
 					removed > 0 && h('span', { class: 'ctr-minus' }, `−${removed}`)));
@@ -1003,7 +1024,7 @@ export class Screen implements MountedReview {
 				toggle.setAttribute('aria-expanded', String(!on));
 			};
 			for (const c of f.changes) {
-				const view = new ChangeView(c, this.ctx, { note: this.whereabouts(c, f.described) });
+				const view = new ChangeView(c, this.ctx, { note: this.whereabouts(c, f.changedSince ? undefined : f.described) });
 				this.views.set(c, view);
 				this.marks.push(() => view.refreshMark());
 				body.append(view.element);

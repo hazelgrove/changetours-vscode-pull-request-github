@@ -1643,3 +1643,32 @@ test('changed files count and show only the present patch after a push', concurr
 	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '');
 	assert.match(await row.innerText(), /No patch available/);
 });
+
+test('changedSince flags described files and counts only their unshown hunks as missing', concurrently, async t => {
+	const shown = diff(1, '+let row = 1;');
+	const files = [
+		{ file: 'src/row.ts', patch: shown + '\n' + diff(30, '+check(row);') },
+		{ file: 'test/a.ts', patch: diff(2, '+same();') },
+		{ file: 'test/b.ts', patch: diff(4, '+different();') },
+	];
+	const tour = tourOf('## Rows', '', 'Define rows.', '', block(files[0].file, shown), filesHeading, '',
+		'- `test/**`: Exercise the rules.', '- `src/row.ts`: Check rows.');
+	const page = await open(t, 'changed-since', tour, { more: { pullRequest: { files } } });
+	const notice = page.locator('.ctr-notice');
+	assert.strictEqual(await notice.count(), 0);
+	await update(page, { pullRequest: { files, changedSince: ['src/row.ts', 'test/b.ts'] } });
+	assert.strictEqual(await notice.innerText(), '2 described files changed since this tour was written. Show');
+	const rows = page.locator('.is-description');
+	assert.strictEqual(await rows.locator('.ctr-since:visible').count(), 2);
+	await notice.getByText('Show').click();
+	const children = rows.first().locator('.ctr-file-item-body .ctr-file-item');
+	assert.strictEqual(await children.count(), 2);
+	assert.doesNotMatch(await children.first().innerText(), /changed since/);
+	assert.match(await children.last().innerText(), /changed since/);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	const end = page.locator('.ctr-ending');
+	assert.match(await end.innerText(), /2 changes the tour says nothing about/);
+	await end.getByText('Show').click();
+	assert.strictEqual(await page.getByText('Not in the tour.', { exact: true }).count(), 2);
+	assert.match(await page.locator('.ctr-change.is-here').innerText(), /check\(row\)/);
+});

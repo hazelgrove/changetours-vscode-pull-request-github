@@ -450,3 +450,5 @@
 .ctr-file-item-body { margin: 6px 0 16px 16px; }
 .ctr-file-item-body > .ctr-change + .ctr-change { margin-top: 18px; }
 .ctr.is-single .ctr-file-item { grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 9px 0; }
+.ctr-since { font-size: 12px; }
+.ctr-file-item-toggle[aria-expanded=true] .ctr-since.is-group { display: none; }

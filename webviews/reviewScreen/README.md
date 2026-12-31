@@ -34,7 +34,7 @@ The element needs a height of its own. The screen scrolls inside it.
 **The data** (third argument, and `update`):
 
 - `tour`: the text of the `.changetour.md` file.
-- `pullRequest`: `{ headSha, files: [{ file, previousFile, patch }] }`, with patches as GitHub's API gives them. With it, All changes is complete and the screen says what changed since the tour was written.
+- `pullRequest`: `{ headSha, files: [{ file, previousFile, patch }], changedSince? }`, with patches as GitHub's API gives them. With it, All changes is complete and the screen says what changed since the tour was written.
 - `threads`: `[{ id, file, side, startLine, endLine, resolved, comments: [{ id, author, createdAt, body, url }] }]`. `side` is `'old'` or `'new'`.
 - `notes`: findings of a review, `[{ id, kind, headline, body, file, side, startLine, endLine, state, url, actions }]`. See below.
 - `memory`: what `remember` was last given. Only for `mount`.
@@ -60,6 +60,8 @@ End the tour with a marked heading. Its subsections can mix prose and lists.
 ```
 
 With `pullRequest`, each top-level list item starting with backticked paths becomes a passage. Select a path to open its hunks. A pattern or comma-separated list opens the matching files first. Paths match the current names in `pullRequest.files`. Counts use the added and removed lines in the supplied patches. Without a patch the row offers `openFile` at line 1 if available. Without the pull request the list stays Markdown.
+
+Pass `pullRequest.changedSince` as an optional array of current paths for described files whose edits have changed since the tour was written. The notice counts these files and **Show** goes to the first in reading order. Each file and its closed group say “changed since”. The screen checks those patches for hunks the tour does not show and includes them in All changes and the closing summary. Omit the field to rely on the descriptions alone.
 
 Read the descriptions like other text, with `j` and `k` or by scrolling. The outline counts each description as one text passage and section marks include them. The top bar counts the tour's explicit hunks. Opening a file never adds to that total. A repeated hunk links to its earlier passage and shares its marks. Other hunks can be marked for All changes. A reader can finish the tour with every file closed.
 

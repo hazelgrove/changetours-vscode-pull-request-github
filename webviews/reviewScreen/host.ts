@@ -227,7 +227,12 @@ export interface ReviewData {
 	 * written and which are not in it. A heading ending in `<!-- changetour:files -->`
 	 * enables file descriptions from lists in that section and its subsections.
 	 */
-	pullRequest?: { headSha?: string; files: PullRequestFile[] };
+	pullRequest?: {
+		headSha?: string;
+		files: PullRequestFile[];
+		/** Current paths of described files whose edits changed since the tour was written. */
+		changedSince?: string[];
+	};
 	threads?: ReviewThread[];
 	/** Findings. Line numbers are those of the pull request as it is now. */
 	notes?: ReviewNote[];
