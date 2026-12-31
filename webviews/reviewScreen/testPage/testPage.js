@@ -63,6 +63,7 @@
 			await wait(150);
 			return { id: `c${++comments}`, author: 'you', createdAt: new Date().toISOString(), body };
 		},
+		exampleHeight: (program, language) => query.has('fit') && language === 'hazel' ? 142 + 25.2 * program.trim().split('\n').length : undefined,
 		renderExample(el, program, options) {
 			if (options.language !== 'hazel') {
 				el.textContent = program;

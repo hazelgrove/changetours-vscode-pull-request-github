@@ -22,6 +22,9 @@ export function parseInfo(info: string): { language: string; flags: Record<strin
 /** So long after a frame has loaded, its page may still be starting. */
 const RESTLESS = 15000;
 
+const SMALLEST = 80;
+const LARGEST = 2000;
+
 /** What to look for: the program's first line, when that is a comment. */
 export function captionOf(program: string): { caption?: string; rest: string } {
 	const [first, ...others] = program.replace(/^\s*\n/, '').split('\n');
@@ -50,13 +53,27 @@ export interface Example {
  */
 export function liveExample(host: ReviewHost, program: string, info: ReturnType<typeof parseInfo>, code: HTMLElement, caption: string | undefined, appearance: Appearance, whenTaken: () => void): Example {
 	const compare = !!info.flags.compare;
-	const height = Math.min(900, Math.max(80, parseInt(String(info.flags.height ?? ''), 10) || 320));
+	const within = (px: number) => Math.round(Math.min(LARGEST, Math.max(SMALLEST, px)));
+	// The block may ask for more room than the program needs, not for less.
+	const asked = Math.max(parseInt(String(info.flags.height ?? ''), 10) || 0, host.exampleHeight?.(program, info.language) ?? 0);
+	const height = within(asked || 320);
 	const awake = !!info.flags.awake;
 	const sides: ExampleOptions['side'][] = compare ? ['before', 'after'] : [undefined];
 	const views: (ExampleView | undefined)[] = [];
 	let loaded = false;
 	let current = appearance;
-	const optionsFor = (side: ExampleOptions['side']): ExampleOptions => ({ ...info, side, appearance: current });
+	// The reader's own size stands, whatever the page inside says later.
+	let resized = false;
+	const optionsFor = (side: ExampleOptions['side']): ExampleOptions => ({
+		...info, side, appearance: current,
+		setHeight(px) {
+			const p = panes.find(q => q.side === side)!;
+			p.own = within(px);
+			if (!resized) {
+				size(p, p.own);
+			}
+		},
+	});
 
 	const panes = sides.map(side => {
 		const mount = h('div', { class: 'ctr-live-mount' });
@@ -64,7 +81,10 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 		mount.inert = !awake;
 		const enter = h('button', { type: 'button', class: 'ctr-live-enter', 'aria-label': `Use the ${side ? `${side} ` : ''}example` });
 		const frame = h('div', { class: 'ctr-live-frame' }, h('div', { class: 'ctr-live-pan' }, mount, !awake && enter), !awake && h('span', { class: 'ctr-live-hint', 'aria-hidden': 'true' }, 'Click to use'));
-		mount.style.height = `${height}px`;
+		const grip = h('div', {
+			class: 'ctr-live-grip', role: 'separator', tabindex: '0', 'aria-orientation': 'horizontal', 'aria-label': 'Height of the example',
+			'aria-valuemin': String(SMALLEST), 'aria-valuemax': String(LARGEST), title: 'Drag to resize. Double-click to fit.'
+		});
 		enter.addEventListener('click', () => {
 			leave();
 			mount.inert = false;
@@ -72,9 +92,58 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 			enter.hidden = true;
 			(mount.querySelector<HTMLElement>('iframe, [tabindex], input, textarea, button') ?? mount).focus();
 		});
-		const pane = h('div', { class: 'ctr-live-pane' }, side && h('div', { class: 'ctr-live-side' }, side === 'before' ? 'Before' : 'After'), frame);
-		return { side, mount, enter, frame, pane };
+		const pane = h('div', { class: 'ctr-live-pane' }, side && h('div', { class: 'ctr-live-side' }, side === 'before' ? 'Before' : 'After'), frame, grip);
+		return { side, mount, enter, frame, grip, pane, own: height, now: height };
 	});
+
+	const size = (p: typeof panes[number], px: number) => {
+		p.now = within(px);
+		p.mount.style.height = `${p.now}px`;
+		p.grip.setAttribute('aria-valuenow', String(p.now));
+	};
+	// Before and after are compared, so they keep one height.
+	const resize = (px: number) => {
+		resized = true;
+		panes.forEach(p => size(p, px));
+	};
+	const fit = () => {
+		resized = false;
+		panes.forEach(p => size(p, p.own));
+	};
+	for (const p of panes) {
+		size(p, height);
+		p.grip.addEventListener('pointerdown', down => {
+			if (down.button !== 0) {
+				return;
+			}
+			down.preventDefault();
+			p.grip.focus({ preventScroll: true });
+			const from = p.now;
+			const move = (e: PointerEvent) => resize(from + e.clientY - down.clientY);
+			const stop = () => {
+				p.grip.removeEventListener('pointermove', move);
+				p.grip.removeEventListener('lostpointercapture', stop);
+			};
+			// Captured, so that the pages in the frames do not swallow the movement.
+			p.grip.setPointerCapture(down.pointerId);
+			p.grip.addEventListener('pointermove', move);
+			p.grip.addEventListener('lostpointercapture', stop);
+		});
+		p.grip.addEventListener('dblclick', fit);
+		p.grip.addEventListener('keydown', e => {
+			const step = e.key === 'ArrowDown' ? 25 : e.key === 'ArrowUp' ? -25 : 0;
+			if (!step && e.key !== 'Home') {
+				return;
+			}
+			e.preventDefault();
+			e.stopPropagation();
+			if (step) {
+				resize(p.now + step);
+			} else {
+				fit();
+			}
+		});
+	}
 
 	const leave = () => {
 		for (const p of panes) {

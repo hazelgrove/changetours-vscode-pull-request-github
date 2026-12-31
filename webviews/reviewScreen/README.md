@@ -26,7 +26,8 @@ The element needs a height of its own. The screen scrolls inside it.
 | `reply(thread, body)` | Promise of the new comment. |
 | `openLink(url)` | Without it, links open in a new tab. |
 | `refresh()` | Look for a newer state of the pull request, then call `update`. |
-| `renderExample(element, program, options)` | Show a block marked `live`; returns `{ update, unmount }`. |
+| `renderExample(element, program, options)` | Show a block marked `live`; returns `{ update, unmount }`. `options.setHeight(px)` sets the height once the page inside has said it. |
+| `exampleHeight(program, language)` | The pixels such a block needs for its program. `height=N` in the block can only add to it. Readers drag the edge below an example to resize it; a double-click brings the first height back. |
 | `feedback(feedback)` | The reader says that a paragraph, hunk or example wasted their attention, or that something is missing. See below. |
 | `record(events)` | Keep a record of reading. See below. |
 

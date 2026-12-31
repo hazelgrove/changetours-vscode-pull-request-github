@@ -293,6 +293,28 @@ test('an example takes neither keys nor scrolling before it is asked to', concur
 	assert.strictEqual(size.height, box.height);
 });
 
+test('an example is as high as its program, and the reader can resize it', concurrently, async t => {
+	const page = await open(t, DESIGN, example(DESIGN), { greedy: true, query: '&fit=1' });
+	const heights = () => page.locator('.ctr-live').first().locator('.ctr-live-mount').evaluateAll(es => es.map(e => e.offsetHeight));
+	const first = await heights();
+	const grip = page.locator('.ctr-live-grip').first();
+	await keys(page, 'j', 'j');
+	await page.locator('.ctr-live iframe').nth(1).waitFor();
+	await page.waitForTimeout(600);
+	await grip.evaluate(e => e.scrollIntoView({ block: 'center' }));
+	await settle(page);
+	const at = await grip.boundingBox();
+	await page.mouse.move(at.x + at.width / 2, at.y + 6);
+	await page.mouse.down();
+	await page.mouse.move(at.x + at.width / 2, at.y - 60, { steps: 4 });
+	await page.mouse.up();
+	assert.deepStrictEqual(await heights(), first.map(h => h - 66), 'dragged up over the frame, both sides alike');
+	await grip.press('ArrowDown');
+	assert.deepStrictEqual(await heights(), first.map(h => h - 41));
+	await grip.dblclick();
+	assert.deepStrictEqual(await heights(), first);
+});
+
 test('an example has room, and is still in view when its page has started', concurrently, async t => {
 	for (const [width, columns] of [[1440, 1], [1900, 2], [390, 1]]) {
 		const page = await open(t, DESIGN, example(DESIGN), { width, greedy: true });

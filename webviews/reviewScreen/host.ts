@@ -32,6 +32,8 @@ export interface ReviewHost {
 	openLink?(url: string): void;
 	/** Render a fenced block marked `live`. Without it, the program is shown as code. */
 	renderExample?(element: HTMLElement, program: string, options: ExampleOptions): ExampleView;
+	/** The pixels a live example needs to show this program. Known before it loads, so that nothing moves. 320 without it. */
+	exampleHeight?(program: string, language: string): number | undefined;
 	/** The reader says that something wasted their attention or was missing. For whoever writes the next version. */
 	feedback?(feedback: Feedback): void | Promise<unknown>;
 	/** Keep these events: what was in view and when, and what the reader did. Without it nothing is recorded. */
@@ -175,6 +177,8 @@ export interface ExampleOptions {
 	/** With `compare` the program is rendered twice, before and after the change. */
 	side?: 'before' | 'after';
 	appearance: Appearance;
+	/** The page inside says its own height. The reader's size goes before it. */
+	setHeight(px: number): void;
 }
 
 export interface ExampleView {
