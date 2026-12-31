@@ -1510,3 +1510,94 @@ test('600 hunks open in under a second and scroll without stutter', { skip }, as
 	assert.ok(slow.p95 < 34, JSON.stringify(slow));
 	assert.ok(await page.locator('.ctr-l').count() < 6000);
 });
+
+const filesHeading = '## The changed files <!-- changetour:files -->';
+
+test('changed files use ordinary passages and open only the requested diff', concurrently, async t => {
+	const files = [
+		{ file: 'src/row.ts', patch: diff(9, '-const old = 1;', '+const row = 2;') },
+		{ file: 'test/row.ts', patch: diff(4, '+check(row);') },
+		{ file: 'images/row.png' },
+		{ file: 'out/a.txt', patch: diff(1, '+a') },
+		{ file: 'out/b.txt', patch: diff(1, '+b') },
+	];
+	const tour = tourOf('## Rules', '', 'A row.', '', block(files[0].file, files[0].patch),
+		filesHeading, '', '### Checker', '', 'In order.', '',
+		'- `src/row.ts`: Check a **row**.', '  - Keep its labels.',
+		'- `test/row.ts`, `images/row.png`: Examples.', '', '### Generated', '', '- `out/**`: Saved output.');
+	const page = await open(t, 'descriptions', tour);
+	assert.strictEqual(await page.locator('.ctr-file-item').count(), 0);
+	assert.ok(await page.locator('.ctr-passage li code').count() >= 4);
+	await update(page, { pullRequest: { files } });
+	const rows = page.locator('.is-description');
+	assert.strictEqual(await rows.count(), 3);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	assert.strictEqual(await page.locator('.ctr-notice').count(), 0);
+	assert.strictEqual(await rows.first().locator('strong').textContent(), 'row');
+	assert.match(await rows.first().innerText(), /Keep its labels/);
+	assert.match(await rows.last().innerText(), /2 files/);
+	await rows.last().locator('button').first().click();
+	assert.strictEqual(await rows.last().locator('.ctr-file-item').count(), 3);
+	assert.strictEqual(await rows.locator('.ctr-change').count(), 0);
+	await rows.first().locator('.ctr-file-item-toggle').click();
+	await rows.first().locator('.ctr-check input').check();
+	assert.strictEqual(await page.locator('.ctr-change input').first().isChecked(), true);
+	assert.strictEqual(await progress(page), '1 of 1 change viewed');
+	await rows.first().getByRole('button', { name: 'Show lines around' }).click();
+	await page.waitForFunction(() => window.hostLog.some(([kind]) => kind === 'loadLines'));
+	await rows.first().locator('.ctr-where button').click();
+	assert.strictEqual(await page.locator('.ctr-change.is-here').count(), 1);
+	const group = rows.nth(1);
+	await group.locator('.ctr-file-item-toggle').click();
+	await group.locator('.ctr-file-item-toggle').nth(2).click();
+	await group.getByText('Open file').click();
+	assert.strictEqual(await page.evaluate(() => window.hostLog.find(([k]) => k === 'openFile')[1].file), 'images/row.png');
+	await group.locator('.ctr-file-item-toggle').nth(1).click();
+	await clickLine(page, 'check(row)');
+	await page.keyboard.type('Why?');
+	await keys(page, 'Control+Enter');
+	await group.locator('.ctr-comment').waitFor();
+	assert.deepStrictEqual(await posted(page), [['test/row.ts', 'new', 4, 4, 'Why?']]);
+});
+
+test('changed files leave 92,000 lines unsplit on opening', concurrently, async t => {
+	const base = tourOf('## Overview', '', 'Review the rules.');
+	const page = await open(t, 'timing', base);
+	const result = await page.evaluate(([intro, heading]) => {
+		const files = Array.from({ length: 438 }, (_, i) => {
+			const count = i < 20 ? 211 : 210;
+			return { file: 'rules/' + i + '.ts', patch: '@@ -0,0 +1,' + count + ' @@\n' + '+const value = 42;\n'.repeat(count) };
+		});
+		const tour = intro + '\n\n' + heading + '\n' + files.map(({ file }, i) =>
+			(i % 20 ? '' : '\n### Part ' + (i / 20 + 1) + '\n\n') + '- `' + file + '`: Check the value.').join('\n');
+		const time = text => {
+			const start = performance.now();
+			window.openTour('speed', text, { pullRequest: { files }, reading: false });
+			document.querySelector('.ctr-page').getBoundingClientRect();
+			return performance.now() - start;
+		};
+		const without = time(intro);
+		const split = String.prototype.split;
+		let parsed = 0;
+		try {
+			String.prototype.split = function (...args) {
+				if (this.startsWith('@@ ')) {
+					parsed++;
+				}
+				return split.apply(this, args);
+			};
+			const withFiles = time(tour);
+			const before = parsed;
+			const drawn = document.querySelectorAll('.ctr-change').length;
+			document.querySelector('.ctr-file-item-toggle').click();
+			return { without, withFiles, before, drawn, parsed };
+		} finally {
+			String.prototype.split = split;
+		}
+	}, [base, filesHeading]);
+	t.diagnostic(JSON.stringify(result));
+	assert.strictEqual(result.before, 0);
+	assert.strictEqual(result.drawn, 0);
+	assert.ok(result.parsed > 0);
+	assert.ok(result.withFiles <= result.without + 150);
+});
