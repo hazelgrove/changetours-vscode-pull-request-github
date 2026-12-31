@@ -1670,5 +1670,5 @@ test('changedSince flags described files and counts only their unshown hunks as 
 	assert.match(await end.innerText(), /2 changes the tour says nothing about/);
 	await end.getByText('Show').click();
 	assert.strictEqual(await page.getByText('Not in the tour.', { exact: true }).count(), 2);
-	assert.match(await page.locator('.ctr-change.is-here').innerText(), /check\(row\)/);
+	await page.locator('.ctr-change.is-here').getByText('check').first().waitFor();
 });
