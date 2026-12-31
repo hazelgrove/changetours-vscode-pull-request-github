@@ -44,6 +44,27 @@ The element needs a height of its own. The screen scrolls inside it.
 - `appearance`: `'light'` or `'dark'`. Default: what the browser says.
 - `reading`: other numbers for the marks set by reading, or `false` for none. Only for `mount`.
 
+### The changed files
+
+End the tour with a marked heading. Its subsections can mix prose and lists.
+
+```markdown
+## The changed files <!-- changetour:files -->
+
+### Checking rows
+
+- `src/types/Row.re`: Define rows and how to join them.
+- `src/checker/Rows.re`, `test/T_rows.re`: Compare two rows.
+  - Require absent labels only in patterns.
+- `test/golden/**`: Written by `make golden`.
+```
+
+With `pullRequest`, each top-level list item starting with backticked paths becomes a passage. Select a path to open its hunks. A pattern or comma-separated list opens the matching files first. Paths match the current names in `pullRequest.files`. Counts use the added and removed lines in the supplied patches. Without a patch the row offers `openFile` at line 1 if available. Without the pull request the list stays Markdown.
+
+Read the descriptions like other text, with `j` and `k` or by scrolling. The outline counts each description as one text passage and section marks include them. The top bar counts the tour's explicit hunks. Opening a file never adds to that total. A repeated hunk links to its earlier passage and shares its marks. Other hunks can be marked for All changes. A reader can finish the tour with every file closed.
+
+### Review state
+
 **Texts being written** survive every `update`, with the caret where it was, until the reader sends or drops them. A comment goes along with its lines; `postComment` gets the numbers they have then. When a line is gone, changed, or could be one of two, the text stays, cannot be sent, and asks the reader for the line. A paragraph that changed is asked for in the same way. A reply whose thread is no longer in `threads` stands at the bottom until the thread is back. Only `unmount` ends them, so hide the element if the reader may come back to it: a hidden screen takes no keys. On a hunk that changed since the tour was written, `postComment` gets the present numbers of a line that is still there; other lines there cannot be commented on.
 
 **One tour on two screens** (two tabs, two editors): each `memory` has only the marks of its own screen, so storing it as it is loses the other's. Store `ChangeTourReview.withChanges(memory, stored, changes)`, where `stored` is what you have now, and give the other screens `update({ marks: changes })`. `changes` is `{ viewed: { mark: by }, cleared: [mark], read }`, plain JSON. A server can apply it to its own store the same way.
