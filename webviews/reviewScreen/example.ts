@@ -45,11 +45,13 @@ export interface Example {
 
 /**
  * A live example. The frame has its size before anything is in it. What is
- * inside gets neither keys nor scrolling until the reader steps in.
+ * inside gets neither keys nor scrolling until the reader steps in, unless the
+ * block says `awake`: a page that is only pointed at.
  */
 export function liveExample(host: ReviewHost, program: string, info: ReturnType<typeof parseInfo>, code: HTMLElement, caption: string | undefined, appearance: Appearance, whenTaken: () => void): Example {
 	const compare = !!info.flags.compare;
 	const height = Math.min(900, Math.max(80, parseInt(String(info.flags.height ?? ''), 10) || 320));
+	const awake = !!info.flags.awake;
 	const sides: ExampleOptions['side'][] = compare ? ['before', 'after'] : [undefined];
 	const views: (ExampleView | undefined)[] = [];
 	let loaded = false;
@@ -59,9 +61,9 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 	const panes = sides.map(side => {
 		const mount = h('div', { class: 'ctr-live-mount' });
 		// Inert: no focus, no clicks. The button over it lets the reader in.
-		mount.inert = true;
+		mount.inert = !awake;
 		const enter = h('button', { type: 'button', class: 'ctr-live-enter', 'aria-label': `Use the ${side ? `${side} ` : ''}example` });
-		const frame = h('div', { class: 'ctr-live-frame' }, h('div', { class: 'ctr-live-pan' }, mount, enter), h('span', { class: 'ctr-live-hint', 'aria-hidden': 'true' }, 'Click to use'));
+		const frame = h('div', { class: 'ctr-live-frame' }, h('div', { class: 'ctr-live-pan' }, mount, !awake && enter), !awake && h('span', { class: 'ctr-live-hint', 'aria-hidden': 'true' }, 'Click to use'));
 		mount.style.height = `${height}px`;
 		enter.addEventListener('click', () => {
 			leave();
@@ -76,7 +78,7 @@ export function liveExample(host: ReviewHost, program: string, info: ReturnType<
 
 	const leave = () => {
 		for (const p of panes) {
-			if (!p.mount.inert) {
+			if (!awake && !p.mount.inert) {
 				p.mount.inert = true;
 				p.frame.classList.remove('is-in');
 				p.enter.hidden = false;
