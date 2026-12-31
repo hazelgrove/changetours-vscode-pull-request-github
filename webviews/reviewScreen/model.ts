@@ -1059,6 +1059,8 @@ export interface Hit {
 	file?: FileEntry;
 	change?: Change;
 	row?: number;
+	/** Line among the patch's content lines, before its hunks have been built. */
+	patchRow?: number;
 }
 
 export interface Found { hits: Hit[]; total: Record<Hit['kind'], number> }
@@ -1105,8 +1107,19 @@ export function search(review: Review, query: string, limit = 60): Found {
 		}
 	}
 	for (const f of review.files) {
-		if (f.load && at(f.patch ?? '') !== -1) {
-			f.load();
+		if (f.load && f.patch) {
+			if (at(f.patch) !== -1) {
+				let patchRow = 0;
+				for (const line of f.patch.matchAll(/^[+ -](.*)$/gm)) {
+					const text = line[1].trimStart();
+					const i = at(text);
+					if (i !== -1) {
+						add('code', text, i, { file: f, patchRow });
+					}
+					patchRow++;
+				}
+			}
+			continue;
 		}
 		for (const c of f.changes) {
 			if (at(c.hunk.patch ?? '') === -1) {

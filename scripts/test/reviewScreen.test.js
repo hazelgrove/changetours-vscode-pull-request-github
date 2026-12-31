@@ -1601,3 +1601,30 @@ test('changed files leave 92,000 lines unsplit on opening', concurrently, async 
 	assert.ok(result.parsed > 0);
 	assert.ok(result.withFiles <= result.without + 150);
 });
+
+test('changed files can be searched, stepped through and folded on a phone', concurrently, async t => {
+	const file = 'src/one/two/three/four/five/six/seven/eight/Label.ts';
+	const tour = tourOf(filesHeading, '', '### Labels', '', '- `' + file + '`: Explain the label.', '- `test/**`: Verify diagnostics.');
+	const files = [{ file, patch: diff(10, '+const label = "example";') }, { file: 'test/a.ts', patch: diff(14, '+checkLabel();') }];
+	const page = await open(t, 'phone', tour, { width: 390, more: { pullRequest: { files } } });
+	const rows = page.locator('.is-description');
+	await keys(page, 'j');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Verify diagnostics/);
+	await keys(page, 'k');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Explain the label/);
+	assert.ok(await rows.first().evaluate(row => {
+		const name = row.querySelector('.ctr-name').getBoundingClientRect();
+		return name.right <= innerWidth && name.width > 30 && row.querySelector('p').getBoundingClientRect().top >= name.bottom;
+	}));
+	await page.locator('.ctr-head-toggle').last().click();
+	assert.strictEqual(await rows.first().isVisible(), false);
+	await keys(page, '/');
+	await page.getByRole('combobox').fill('diagnostics');
+	await keys(page, 'Enter');
+	assert.match(await page.locator('.is-description.is-here').innerText(), /Verify diagnostics/);
+	assert.strictEqual(await page.locator('.ctr-change').count(), 0);
+	await keys(page, '/');
+	await page.getByRole('combobox').fill('checkLabel');
+	await page.locator('.ctr-hit.is-code').click();
+	assert.match(await page.locator('.ctr-change.is-here').innerText(), /checkLabel/);
+});

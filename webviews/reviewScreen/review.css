@@ -442,9 +442,9 @@
 .ctr-file-item { display: grid; grid-template-columns: 40% minmax(0, 1fr); gap: 28px; align-items: baseline; padding: 6px 0; cursor: pointer; }
 .ctr-file-item:hover { background: var(--ctr-hover); }
 .ctr-file-item .ctr-passage { max-width: none; font-size: 15px; line-height: 1.5; }
-.ctr-file-item-toggle, .ctr-file-item-name, .ctr-file-item-count { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
+.ctr-file-item-toggle, .ctr-file-item-name, .ctr-file-path, .ctr-file-item-count { display: flex; align-items: baseline; min-width: 0; white-space: nowrap; }
 .ctr .ctr-file-item-toggle { gap: 10px; font-size: 13px; }
-.ctr-file-item-name { font: 13px/1.6 var(--ctr-mono); }
+.ctr-file-item-name { gap: 5px; overflow: hidden; font: 13px/1.6 var(--ctr-mono); }
 .ctr-file-item-toggle[aria-expanded=true] .ctr-name, .ctr-file-item:hover .ctr-name { color: var(--ctr-accent); }
 .ctr-file-item-count { flex: none; margin-left: auto; gap: 6px; font-variant-numeric: tabular-nums; }
 .ctr-file-item-body { margin: 6px 0 16px 16px; }
