@@ -673,7 +673,7 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 	}
 	const seen = new Set<string>();
 	let serial = 0;
-	const add = (hunk: HunkReference, places: Change[]): Change => {
+	const add = (hunk: HunkReference, places: Change[], countLines: boolean): Change => {
 		const change = makeChange({ ...hunk, highlights: undefined }, undefined, undefined);
 		change.places = places;
 		change.stale = places.some(p => p.stale);
@@ -683,8 +683,10 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 		const e = entry(hunk.file, hunk.previousFile);
 		change.id = `f${serial++}`;
 		e.changes.push(change);
-		e.added += change.added;
-		e.removed += change.removed;
+		if (countLines) {
+			e.added += change.added;
+			e.removed += change.removed;
+		}
 		return change;
 	};
 
@@ -701,7 +703,7 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 			const edit = editKey(hunk);
 			const places = byEdit.get(edit) ?? (f.previousFile ? byEdit.get(editKey({ ...hunk, file: f.previousFile })) : undefined) ?? [];
 			places.forEach(p => seen.add(p.edit));
-			const change = add(hunk, places);
+			const change = add(hunk, places, true);
 			e.current.push(change);
 			if (places.length > 0) {
 				current.set(places[0].edit, [...current.get(places[0].edit) ?? [], hunk]);
@@ -743,7 +745,8 @@ function buildFiles(review: Review, files: PullRequestFile[] | undefined, names:
 	}
 	for (const [edit, places] of byEdit) {
 		if (!seen.has(edit)) {
-			add(places[0].hunk, places);
+			// All changes keeps outdated tour hunks for reference. Only the current patch contributes to totals.
+			add(places[0].hunk, places, !files);
 		}
 	}
 	for (const e of entries.values()) {

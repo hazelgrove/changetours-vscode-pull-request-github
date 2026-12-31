@@ -1628,3 +1628,18 @@ test('changed files can be searched, stepped through and folded on a phone', con
 	await page.locator('.ctr-hit.is-code').click();
 	assert.match(await page.locator('.ctr-change.is-here').innerText(), /checkLabel/);
 });
+
+test('changed files count and show only the present patch after a push', concurrently, async t => {
+	const file = 'src/row.ts';
+	const tour = tourOf('## Rules', '', 'Compare.', '', block(file, diff(1, '+const old = 1;')),
+		filesHeading, '', '- `src/row.ts`: Compare rows.');
+	const page = await open(t, 'current', tour, { more: { pullRequest: { files: [{ file, patch: diff(1, '+const current = 2;') }] } } });
+	const row = page.locator('.is-description');
+	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '+1');
+	await row.locator('.ctr-file-item-toggle').click();
+	assert.strictEqual(await row.locator('.ctr-change').count(), 1);
+	assert.match(await row.innerText(), /current/);
+	await update(page, { pullRequest: { files: [{ file }] } });
+	assert.strictEqual(await row.locator('.ctr-file-item-count').textContent(), '');
+	assert.match(await row.innerText(), /No patch available/);
+});
